@@ -256,6 +256,7 @@ export function TemplateDialog({ specimen, section, current, contributions, onCl
               }}>
                 {summaries.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
               </select></Field>
+              {readyTemplate && <p className="selected-template-name" aria-hidden="true">{readyTemplate.label}</p>}
               {readyTemplate && <p className="fine-print">{readyTemplate.clinical_review_status}</p>}
               <h3>Available elements</h3>
               {Object.entries(availableGroups).map(([group, items]) => <section key={group} className="element-group">

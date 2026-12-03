@@ -1,0 +1,59 @@
+# PathoDesk brand guidelines
+
+## Identity
+PathoDesk is a professional pathology reporting workspace. Calm, approachable, precise and legible. Write PathoDesk with uppercase P and D, no space. Preserve the approved cell master SVG unchanged.
+
+## Logo usage
+Use horizontal for navigation/login; cell alone for collapsed navigation; stacked for centered layouts; wordmark where the cell is unnecessary. Use dark variant on midnight navy, monochrome for single-color printing on white. The favicon is deliberately simplified for small sizes. Keep clear space at least 1/4 of the cell height; preserve proportions. Suggested minimums: horizontal 160 CSS px wide, cell 32 px, favicon 16 px. Do not stretch, rotate, add shadows or recolor the master. Avoid busy backgrounds. Check readability in context.
+
+## Colors
+| Token | Hex | Role |
+|---|---|---|
+| Cornflower | #6281DC | Desk wordmark, primary accent |
+| Periwinkle | #9FB0E8 | Selection, nucleus |
+| Midnight navy | #1B2D52 | Patho wordmark, headings |
+| Slate | #4C608F | Secondary controls |
+| Dusty pink | #E0BACF | Decorative accents |
+| White | #FFFFFF | Workspace |
+| Black | #000000 | Report content |
+| Membrane | #5E74AF | Cell outline |
+| Cytoplasm | #F5C2DC | Cell fill |
+| Granules | #E37BAF | Cell granules |
+| Nuclear highlight | #E2E8F7 | Cell highlight |
+| Accessible action | #4C60A8 | Primary buttons, focus rings and active indicators |
+
+Use black or navy on pale backgrounds. Do not assume brand colors pass contrast for text. Cornflower on white is suitable for the large wordmark, not ordinary small text. Verify WCAG AA: 4.5:1 normal text, 3:1 qualifying large text and relevant non-text controls. Never encode clinical status by color alone.
+
+## Typography
+Use the self-hosted Atkinson Hyperlegible Next font in `frontend/public/fonts/`. The application uses Noto Sans Greek and system sans-serif fallbacks when needed. Set the wordmark at weight 700, with Patho in navy and Desk in cornflower. On midnight navy, use white and periwinkle.
+
+Use the React `Logo` component for interface placements. Its lettering uses the local font and its cell uses the approved SVG master. The standalone wordmark and lockup SVGs in `frontend/public/brand/` use outlines from Atkinson Hyperlegible Next 2.001 at weight 700. They render independently of installed fonts. The dark lockup has a transparent canvas for use over midnight navy. The supplied monochrome variant is for single-color use.
+
+The favicon uses the supplied simplified SVG with an ICO fallback. The web manifest references the supplied 192 px and 512 px application tiles with purpose `any`.
+
+| Element | Size (px equivalent) | Weight |
+|---|---:|---:|
+| Wordmark | 28–32 | 700 |
+| Page title | 24 | 700 |
+| Card heading | 20 | 600 |
+| Major group heading | 18 | 600 |
+| Report section heading, including diagnosis | 16 | 600 |
+| Report content | 16 | 400 |
+| Inputs/dropdowns | 16 | 400 |
+| Buttons | 14 | 600 |
+| Navigation | 15 | 500 |
+| Tables | 15–16 | 400 |
+| Form labels | 14 | 500 |
+| Metadata/helper | 13–14 | 400 |
+
+Use rem units, body line height 1.4–1.5, reports 1.5–1.6, and headings 1.2–1.3. Left-align text, use natural tracking and keep weights at 400 or above. Use tabular numbers where supported. Verify German, Greek and medical symbol coverage. Keep the four local reading presets at 14, 16, 19 and 22 px equivalents, with 16 px as the default. Apply them to on-screen report text while keeping print and export typography independent.
+
+## Spacing and surfaces
+
+- Use the 4, 8, 12, 16, 24 and 32 px spacing scale, with 20 px card padding on desktop. Use 12 px card corners and 8 px control corners. Keep mobile targets at least 44 px where practical.
+- Use white cards with a `#DFE4EE` boundary on the `#F3F5FA` workspace. Use `#E1E5EF` for decorative group dividers and stronger boundaries where users need to identify an input.
+- Reserve `#F5E5EE` for selected icon surfaces and icon hover, `#FCF7FA` for subtle diagnosis emphasis, `#D6B2C7` for decorative accent lines and `#F8EDF3` for informational notices. Keep blue for functional states and use the distinct semantic error style for validation.
+- Align ghost template buttons with their section headings. Preserve keyboard focus, reflow at enlarged sizes, and the native vertical resize handle in each report text area.
+
+## Mascot
+Keep the official mark static. Future playful expressions are separate mascot assets, never replacements for the official logo or clinical status indicators.

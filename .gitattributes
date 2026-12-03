@@ -1,0 +1,2 @@
+# Preserve the approved cell master byte for byte across checkouts.
+/frontend/public/brand/logo-cell.svg -text

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { api, errorMessage, post } from "./api";
 import {
   blankSpecimen, commitTemplate, emptyDraft, exampleDraft, reportSnapshot, sectionContributions, sectionNames, sectionText,
@@ -7,8 +7,24 @@ import {
 import { TemplateDialog, type TemplateSummary } from "./TemplateDialog";
 import { SpecimenNameField } from "./SpecimenNameField";
 import { ErrorText, Field, Icon, Modal } from "./ui";
+import { Logo } from "./Logo";
 
-type EditorModal = "new" | "specimen" | "preview" | "library" | null;
+type EditorModal = "new" | "specimen" | "preview" | "library" | "settings" | null;
+const readingSizes = ["compact", "comfortable", "large", "extra-large"] as const;
+type ReadingSize = typeof readingSizes[number];
+const readingSizeKey = "pathodesk.report-reading-size";
+
+function isReadingSize(value: string | null): value is ReadingSize {
+  return readingSizes.some(size => size === value);
+}
+
+function initialReadingSize(): ReadingSize {
+  try {
+    const saved = window.localStorage.getItem(readingSizeKey);
+    if (isReadingSize(saved)) return saved;
+  } catch { /* The preference remains available for the current page. */ }
+  return "comfortable";
+}
 type DraftEditor = (edit: (draft: Draft) => Draft) => void;
 
 function NewReport({ close, create, pending, error }: {
@@ -170,14 +186,20 @@ function Metadata({ draft, selected, select, update, add, catalog }: {
 function SectionField({ section, value, change, openTemplate }: {
   section: Section; value: string; change: (value: string) => void; openTemplate?: () => void;
 }) {
-  return <div className="report-field">
-    {openTemplate && <button className="icon-button template-trigger" type="button"
-      title="Open reporting templates" aria-label={`Open templates for ${sectionNames[section]}`} onClick={openTemplate}>
-      <Icon name="template" size={17} />
-    </button>}
-    <Field label={sectionNames[section]}><textarea rows={section === "diagnosis" ? 3 : 2}
-      placeholder={`Enter ${sectionNames[section].toLowerCase()}…`} value={value}
-      onChange={event => change(event.target.value)} /></Field>
+  const id = useId();
+  const name = sectionNames[section];
+  const Heading = section === "diagnosis" || section === "clinical_information" ? "h3" : "h4";
+  return <div className="report-field" data-section={section}>
+    <div className="report-field-heading">
+      <Heading><label htmlFor={id}>{name}</label></Heading>
+      {openTemplate && <button className="icon-button template-trigger" type="button"
+        title={`Open ${name.toLowerCase()} template`} aria-label={`Open templates for ${name}`} onClick={openTemplate}>
+        <Icon name="template" size={17} />
+      </button>}
+    </div>
+    <textarea id={id} rows={section === "diagnosis" ? 3 : 2}
+      placeholder={`Enter ${name.toLowerCase()}…`} value={value}
+      onChange={event => change(event.target.value)} />
   </div>;
 }
 
@@ -192,17 +214,15 @@ function ReportEditor({ draft, selected, update, onTemplate }: {
   return <section className="panel report-editor" aria-label="Report editor">
     <header className="panel-heading"><span className="section-icon"><Icon name="file" /></span><h2>Report content</h2></header>
     <div className="editor-body">
-      <section className="editor-group"><h3>Specimen {selected.identifier || "(unlabelled)"}</h3>
+      <div className="editor-group">
         {field("diagnosis", true)}
-      </section>
-      <section className="editor-group">
         {field("clinical_information", true)}
-      </section>
-      <section className="editor-group"><h3>Specimen {selected.identifier || "(unlabelled)"} findings</h3>
+      </div>
+      <section className="editor-group"><h3 className="report-group-title">Specimen findings</h3>
         {field("gross_description", true)}
         {field("microscopic_description", true)}
       </section>
-      <section className="editor-group"><h3>Report details</h3>{field("comments")}
+      <section className="editor-group"><h3 className="report-group-title">Report details</h3>{field("comments")}
         <Field label="Reporting pathologist"><input value={draft.pathologist}
           onChange={event => update(previous => ({ ...previous, pathologist: event.target.value }))} /></Field>
       </section>
@@ -211,6 +231,7 @@ function ReportEditor({ draft, selected, update, onTemplate }: {
 }
 
 export function App() {
+  const [readingSize, setReadingSize] = useState(initialReadingSize);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [selectedId, setSelectedId] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -222,6 +243,17 @@ export function App() {
   const [createRequest, setCreateRequest] = useState<AbortController | null>(null);
   const selected = draft?.specimens.find(item => item.id === selectedId);
   const targetSpecimen = target && draft?.specimens.find(item => item.id === target.specimenId);
+
+  useEffect(() => {
+    document.documentElement.dataset.reportReadingSize = readingSize;
+  }, [readingSize]);
+
+  function changeReadingSize(value: string) {
+    if (!isReadingSize(value)) return;
+    setReadingSize(value);
+    try { window.localStorage.setItem(readingSizeKey, value); }
+    catch { /* Storage can be unavailable in the browser. */ }
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -301,11 +333,12 @@ export function App() {
 
   return <>
     <header className="topbar"><div className="topbar-inner">
-      <a className="brand" href="#workspace"><span className="brand-icon"><Icon name="mark" size={21} /></span>PathoDesk</a>
+      <a className="brand" href="#workspace" aria-label="PathoDesk"><Logo decorative /></a>
       <nav aria-label="Main navigation">
         <a href="#workspace" aria-current="page"><Icon name="file" size={16} /> Reports</a>
         <button type="button" disabled aria-label="Patients (unavailable)" title="Patient records are unavailable in this milestone"><Icon name="user" size={16} /> Patients <span className="coming-label">Unavailable</span></button>
         <button type="button" onClick={() => setModal("library")}><Icon name="template" size={16} /> Templates</button>
+        <button type="button" onClick={() => setModal("settings")}>Settings</button>
       </nav>
       <button className="button primary nav-new" type="button" onClick={openNew} disabled={busy}><Icon name="plus" size={17} /> New report</button>
     </div></header>
@@ -345,6 +378,19 @@ export function App() {
     }} />}
     {modal === "preview" && draft && <ReportPreview draft={draft} close={close} />}
     {modal === "library" && <TemplateLibrary close={close} />}
+    {modal === "settings" && <Modal title="Settings" close={close} size="small-modal">
+      <div className="modal-scroll form-stack">
+        <Field label="Report reading size"><select value={readingSize} onChange={event => changeReadingSize(event.target.value)}>
+          <option value="compact">Compact</option>
+          <option value="comfortable">Comfortable (default)</option>
+          <option value="large">Large</option>
+          <option value="extra-large">Extra large</option>
+        </select></Field>
+        <p className="fine-print">Applies to the on-screen report editor and preview.</p>
+        <p className="reading-size-sample">I l 1 · O 0 · 1.25 mm</p>
+      </div>
+      <footer className="modal-footer"><button type="button" className="button secondary" onClick={close}>Done</button></footer>
+    </Modal>}
     {target && targetSpecimen && draft && <TemplateDialog specimen={targetSpecimen} section={target.section}
       current={sectionText(draft, target.specimenId, target.section)} onClose={() => setTarget(null)}
       contributions={sectionContributions(draft, target.specimenId, target.section)}

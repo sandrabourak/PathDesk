@@ -13,6 +13,7 @@
 - Preserve the association between each specimen and its findings when a case includes multiple specimens.
 - Include the reporting pathologist's name and signature and finalization information.
 - Allow manual entry and editing of draft sections.
+- Provide an on-screen reading-size preference for the graphical report editor and preview. Store the preference locally in the browser until user accounts are available. Keep it independent of report data and print formatting.
 
 ## Specimen-specific reporting assistant
 

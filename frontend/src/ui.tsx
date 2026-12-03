@@ -1,11 +1,10 @@
 import { cloneElement, useEffect, useId, useRef, type ReactElement, type ReactNode } from "react";
 
-type IconName = "mark" | "plus" | "minus" | "close" | "file" | "user" | "specimen" | "template" | "eye" |
+type IconName = "plus" | "minus" | "close" | "file" | "user" | "specimen" | "template" | "eye" |
   "chevron" | "check" | "info" | "arrow";
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, ReactNode> = {
-    mark: <><path d="M4 3h12l4 4v14H4z"/><path d="M15 3v5h5M8 13h8m-4-4v8"/></>,
     plus: <path d="M12 5v14M5 12h14"/>,
     minus: <path d="M5 12h14"/>,
     close: <path d="m6 6 12 12M18 6 6 18"/>,

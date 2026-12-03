@@ -54,6 +54,12 @@ Choose **New report** or **Open synthetic example**. For a gastric template on a
 4. Manually rewrite or delete the inserted text in the report editor. Reopen the template and click **Update template**. Review the current and proposed text. Select the exact text to replace or place the cursor for an insertion, then confirm. Cancel to leave the report and saved form as they were.
 5. In **Clinical information**, insert from specimen A and then append from specimen B. Reopen from A and confirm that updating its form leaves B's contribution in the shared field. Try entering a custom specimen name and then reselecting the original catalog name. The report text stays editable and the saved forms become accessible again when applicable.
 
+## Report reading size
+
+Open **Settings** in the main navigation to choose Compact (14 px), Comfortable (16 px, default), Large (19 px) or Extra large (22 px). This changes the on-screen report editor and preview immediately. The browser remembers the selected preset for this application origin. Printed preview text keeps its original typography, and the report data and generated text are independent of this preference. Drag the bottom-right handle of any report text area to change its height.
+
+The interface serves the original variable Atkinson Hyperlegible Next font, packaged as WOFF2 from the official full font. Locally bundled Noto Sans Greek subsets cover Greek characters outside Atkinson's character set. Both SIL Open Font Licenses are in `frontend/public/fonts/`. [Atkinson source](https://github.com/googlefonts/atkinson-hyperlegible-next) · [Noto Sans source](https://github.com/notofonts/latin-greek-cyrillic)
+
 ## Run automated tests
 
 Playwright uses its own ports, 18000 for the API and 15173 for the frontend. Run from the project root:
