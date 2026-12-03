@@ -1,0 +1,61 @@
+import { cloneElement, useEffect, useId, useRef, type ReactElement, type ReactNode } from "react";
+
+type IconName = "mark" | "plus" | "minus" | "close" | "file" | "user" | "specimen" | "template" | "eye" |
+  "chevron" | "check" | "info" | "arrow";
+
+export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
+  const paths: Record<IconName, ReactNode> = {
+    mark: <><path d="M4 3h12l4 4v14H4z"/><path d="M15 3v5h5M8 13h8m-4-4v8"/></>,
+    plus: <path d="M12 5v14M5 12h14"/>,
+    minus: <path d="M5 12h14"/>,
+    close: <path d="m6 6 12 12M18 6 6 18"/>,
+    file: <><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7m-7 4h7"/></>,
+    user: <><circle cx="12" cy="8" r="3"/><path d="M5 20v-1a7 7 0 0 1 14 0v1"/></>,
+    specimen: <><path d="M4 8h16l-2 12H6zM3 4h18v4H3zM10 12h4m-2-2v4"/></>,
+    template: <><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 9h16M9 9v11m3-7h4m-4 3h3"/></>,
+    eye: <><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></>,
+    chevron: <path d="m9 6 6 6-6 6"/>,
+    check: <path d="m5 12 4 4L19 6"/>,
+    info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></>,
+    arrow: <path d="M4 12h15m-6-6 6 6-6 6"/>,
+  };
+  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
+}
+
+export function Modal({ title, subtitle, close, size = "", children }: {
+  title: string; subtitle?: string; close: () => void; size?: string; children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const subtitleId = useId();
+  useEffect(() => {
+    const dialog = ref.current;
+    const previous = document.activeElement;
+    dialog?.showModal();
+    return () => {
+      dialog?.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, []);
+  return (
+    <dialog ref={ref} className={`modal ${size}`} aria-labelledby={titleId}
+      aria-describedby={subtitle ? subtitleId : undefined}
+      onCancel={event => { event.preventDefault(); close(); }}>
+      <header className="modal-header">
+        <div><h2 id={titleId}>{title}</h2>{subtitle && <p id={subtitleId}>{subtitle}</p>}</div>
+        <button className="icon-button" aria-label="Close dialog" type="button" onClick={close}><Icon name="close" /></button>
+      </header>
+      {children}
+    </dialog>
+  );
+}
+
+export function Field({ label, children }: { label: string; children: ReactElement<{ id?: string }> }) {
+  const id = useId();
+  return <div className="field"><label htmlFor={id}>{label}</label>{cloneElement(children, { id })}</div>;
+}
+
+export function ErrorText({ message }: { message: string }) {
+  return message ? <p className="error-text" role="alert">{message}</p> : null;
+}

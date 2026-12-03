@@ -1,6 +1,6 @@
 # PathoDesk development instructions
 
-- Follow [the requirements](docs/requirements.md) and work one approved milestone at a time. Milestone 1 covers the basic pathology report engine. Wait for explicit approval before starting milestone 2.
+- Follow [the requirements](docs/requirements.md) and work one approved milestone at a time. Milestone 4 covers the local graphical report editor and API. Wait for explicit approval before starting milestone 5.
 - Explain important architecture decisions and unfamiliar technologies in terms of the workflow they support. Ask before adding major dependencies or changing established requirements. Introduce tooling only when the current milestone needs it.
 - Keep clinical records, report text, template definitions, and rendering logic separate. Keep UI components independent of individual template definitions. Preserve patient, case, and specimen identity and associations through every workflow.
 - Use exclusively synthetic patient data in fixtures, screenshots, logs, demos, and documentation. Run development services locally and keep them off the public internet.

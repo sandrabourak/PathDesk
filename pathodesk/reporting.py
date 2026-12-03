@@ -1,11 +1,26 @@
 """Render supplied report content in a predictable plain-text layout."""
 
-from .models import PathologyReport
+from uuid import UUID
+
+from .models import PathologyReport, SpecimenFindings
 
 
 def _append_section(lines: list[str], title: str, content: str | None) -> None:
     if content is not None:
         lines.extend(("", title, content))
+
+
+def _append_specimen_section(
+    lines: list[str], report: PathologyReport, findings_by_id: dict[UUID, SpecimenFindings],
+    field: str, title: str,
+) -> None:
+    entries = []
+    for specimen in report.case.specimens:
+        findings = findings_by_id.get(specimen.id)
+        if findings is not None and (text := getattr(findings, field)) is not None:
+            entries.append(f"Specimen {specimen.identifier}\n{text}")
+    if entries:
+        _append_section(lines, title, "\n\n".join(entries))
 
 
 def render_report(report: PathologyReport) -> str:
@@ -20,26 +35,22 @@ def render_report(report: PathologyReport) -> str:
         lines.append(f"Administrative gender: {patient.administrative_gender}")
     lines.append(f"Accession number: {case.accession_number}")
 
-    _append_section(lines, "Clinical history", report.clinical_history)
-    _append_section(lines, "Clinical findings", report.clinical_findings)
-
     findings_by_id = {entry.specimen_id: entry for entry in report.specimen_findings}
     for specimen in case.specimens:
         lines.extend((
             "",
             f"Specimen {specimen.identifier}",
-            f"Type: {specimen.specimen_type}",
-            f"Anatomical source: {specimen.anatomical_source}",
         ))
+        if specimen.specimen_name:
+            lines.append(f"Specimen name: {specimen.specimen_name}")
+        else:
+            lines.extend((f"Type: {specimen.specimen_type}", f"Anatomical source: {specimen.anatomical_source}"))
         if specimen.collection_date is not None:
             lines.append(f"Collection date: {specimen.collection_date.isoformat()}")
-        findings = findings_by_id.get(specimen.id)
-        if findings is not None:
-            _append_section(lines, "Gross description", findings.gross_description)
-            _append_section(lines, "Microscopic description", findings.microscopic_description)
-            _append_section(lines, "Diagnosis", findings.diagnosis)
-
-    _append_section(lines, "Diagnostic summary", report.diagnostic_summary)
+    _append_specimen_section(lines, report, findings_by_id, "diagnosis", "Diagnosis")
+    _append_section(lines, "Clinical information", report.clinical_information)
+    _append_specimen_section(lines, report, findings_by_id, "gross_description", "Gross description")
+    _append_specimen_section(lines, report, findings_by_id, "microscopic_description", "Microscopic description")
     _append_section(lines, "Comments", report.comments)
     lines.extend(("", f"Reporting pathologist: {report.reporting_pathologist}"))
     if report.finalized_at is None:

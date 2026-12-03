@@ -33,8 +33,7 @@ def build_example_report() -> PathologyReport:
         patient=patient,
         case_id=case.id,
         reporting_pathologist="Dr. Example",
-        clinical_history="Intermittent upper abdominal discomfort.",
-        clinical_findings="Mild antral erythema at endoscopy.",
+        clinical_information="Intermittent upper abdominal discomfort. Mild antral erythema at endoscopy.",
         specimen_findings=(
             SpecimenFindings(
                 specimen_id=stomach.id,
@@ -49,7 +48,6 @@ def build_example_report() -> PathologyReport:
                 diagnosis="Duodenal mucosa without significant histologic abnormality.",
             ),
         ),
-        diagnostic_summary="Mild chronic gastritis in specimen A.",
         comments="Synthetic example for an educational prototype.",
     )
 

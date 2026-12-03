@@ -2,22 +2,27 @@
 
 PathoDesk is a software engineering portfolio project simulating pathology reporting and patient record management in a single hospital. Its core workflow follows a patient through a pathology case and its specimens, from manual drafting to specimen-specific reporting assistance.
 
-The reporting assistant will use reusable JSON templates to turn explicitly entered observations into editable clinical text through deterministic rules. Pathologists retain control of the report content and diagnosis.
+The reporting assistant uses reusable JSON templates to turn explicitly entered observations into editable draft text through deterministic rules. Pathologists retain control of the report content and diagnosis.
 
-Milestone 1 provides a local, in-memory report engine. Development and demos use exclusively synthetic patient data.
+PathoDesk has a local graphical editor for synthetic drafts. It uses the same Python report engine and educational templates as the terminal demonstration. The browser keeps one draft and its confirmed template forms in memory for the current page session.
+
+The standard local catalog contains 52 clinically unvalidated G085 templates. The catalog files are excluded from Git pending reuse review. A separate checkout needs an authorized local copy to run the catalog tests or use the templates.
 
 - [Functional requirements](docs/requirements.md)
 - [Implementation roadmap and open decisions](docs/roadmap.md)
 - [Development instructions](AGENTS.md)
+- [Template format and runnable example](docs/templates.md)
+- [Graphical editor setup, API, and browser tests](docs/gui.md)
 
 ## Run and test locally
 
-Use Python 3.11 or newer. From the project root in PowerShell, create a virtual environment and run the synthetic demo and tests.
+Use Python 3.11 or newer. The graphical editor also needs Node.js 20.19+ or 22.12+ and npm. See the [graphical editor guide](docs/gui.md) for the local server commands and browser tests. From the project root in PowerShell, set up Python and run the demos and Python suite.
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements-test.txt
 .\.venv\Scripts\python.exe -m pathodesk
+.\.venv\Scripts\python.exe -X utf8 -m pathodesk.template_demo
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
@@ -30,11 +35,20 @@ In the original Windows workspace, `.\.local-python\tools\python.exe` is the wor
 | `pathodesk/__init__.py` | Declares the Python package. |
 | `pathodesk/models.py` | Defines the Pydantic records and validates identifiers, relationships, and report metadata. |
 | `pathodesk/reporting.py` | Formats validated report data as plain text in case specimen order, joining findings by internal specimen ID. |
+| `pathodesk/api.py` | Exposes templates, validation, and rendering through the stateless FastAPI interface. |
+| `pathodesk/templates.py` | Validates JSON template definitions and selected values, then generates narrative or synoptic draft text. |
+| `templates/*.json` | Defines the educational template library, including group labels, applicability, reporting elements, and wording. |
+| `pathodesk/template_demo.py` | Prompts for template values and explicitly applies reviewed text to the selected report section in memory. |
 | `pathodesk/__main__.py` | Builds the synthetic multi-case example and prints its two-specimen report. |
 | `tests/test_report_engine.py` | Exercises model validation, record relationships, and plain-text rendering with Python's built-in unittest runner. |
-| `requirements.txt` | Declares Pydantic, the application dependency. |
-| `.gitignore` | Excludes local interpreters, virtual environments, and Python cache files from version control. |
+| `tests/test_template_engine.py` | Exercises template definition validation, selection validation, and both output modes. |
+| `tests/test_template_library.py` | Checks each template, explicit finding statuses, ranges, and the terminal workflow against the report model. |
+| `tests/test_api.py` | Tests the HTTP contract in process with HTTPX. |
+| `frontend/src/` | Contains the React workspace, reusable controls, template dialog, and CSS design tokens. |
+| `frontend/tests/` | Tests the browser workflow against the local API. |
+| `requirements*.txt` | Separates core, web, and Python test dependencies. |
+| `.gitignore` | Excludes local runtimes, dependencies, caches, and generated build and test output. |
 
 Python callers can build a `PathologyReport` from model instances or validate a dictionary with `PathologyReport.model_validate(data)`, then pass the result to `render_report(report)`. Use a fresh validated snapshot to edit supplied content. The renderer prints supplied findings and diagnoses verbatim as text sections. It skips absent optional fields.
 
-The milestone uses UUIDs for internal identity. Patient name and at least one patient identifier are required. Dates accept complete calendar dates or can be left unknown. Identifier pairs are unique per patient, accessions per patient's cases, and specimen labels per case. Clinical history and findings, summary, and comments are case-level. Gross and microscopic descriptions and diagnoses belong to individual specimens. Signature text and a timezone-aware finalization timestamp can be supplied together for display. Verified signing, report versioning, and hospital-wide uniqueness are later work.
+The milestone uses UUIDs for internal identity. Patient name and at least one patient identifier are required. Dates accept complete calendar dates or can be left unknown. Identifier pairs are unique per patient, accessions per patient's cases, and specimen labels per case. Clinical information and Comments are case-level. Diagnosis and gross and microscopic descriptions belong to individual specimens. Signature text and a timezone-aware finalization timestamp can be supplied together for display. Verified signing, report versioning, and hospital-wide uniqueness are later work.

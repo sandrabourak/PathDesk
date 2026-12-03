@@ -5,11 +5,12 @@ from datetime import date
 from typing import Annotated, Self
 from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 from pydantic import field_validator, model_validator
 
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, pattern=r"^[^\r\n]+$")]
 ReportText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+REPORT_TEXT = TypeAdapter(ReportText)
 
 
 class RecordModel(BaseModel):
@@ -35,8 +36,18 @@ class Specimen(RecordModel):
     id: UUID = Field(default_factory=uuid4)
     identifier: Label
     collection_date: date | None = None
-    specimen_type: Label
-    anatomical_source: Label
+    specimen_name: Label | None = None
+    template_specimen_name: Label | None = None
+    specimen_type: Label | None = None
+    anatomical_source: Label | None = None
+
+    @model_validator(mode="after")
+    def validate_identity(self) -> Self:
+        if not self.specimen_name and not (self.specimen_type and self.anatomical_source):
+            raise ValueError("specimen name is required")
+        if self.template_specimen_name and self.template_specimen_name != self.specimen_name:
+            raise ValueError("template association must match the confirmed specimen name")
+        return self
 
 
 class Case(RecordModel):
@@ -87,13 +98,36 @@ class PathologyReport(RecordModel):
     patient: Patient
     case_id: UUID
     reporting_pathologist: Label
-    clinical_history: ReportText | None = None
-    clinical_findings: ReportText | None = None
+    clinical_information: ReportText | None = None
     specimen_findings: tuple[SpecimenFindings, ...] = ()
-    diagnostic_summary: ReportText | None = None
     comments: ReportText | None = None
     signature: Label | None = None
     finalized_at: AwareDatetime | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def preserve_legacy_content(cls, value: object) -> object:
+        if not isinstance(value, dict) or not any(
+            field in value for field in ("clinical_history", "clinical_findings", "diagnostic_summary")
+        ):
+            return value
+        data = dict(value)
+        destinations = (
+            ("clinical_information", (("clinical_history", "Clinical history"),
+                                     ("clinical_findings", "Clinical findings"))),
+            ("comments", (("diagnostic_summary", "Legacy diagnostic summary (case-level)"),)),
+        )
+        for target, sources in destinations:
+            parts = []
+            if data.get(target) is not None:
+                parts.append(REPORT_TEXT.validate_python(data[target]))
+            for source, label in sources:
+                previous = data.pop(source, None)
+                if previous is not None:
+                    parts.append(f"{label}:\n{REPORT_TEXT.validate_python(previous)}")
+            if parts:
+                data[target] = "\n\n".join(parts)
+        return data
 
     @property
     def case(self) -> Case:

@@ -1,0 +1,119 @@
+{
+  "id": "synthetic_renderer_fixture",
+  "version": "0.1.1",
+  "label": "Synthetic renderer fixture",
+  "section": "gross_description",
+  "applicability": {
+    "specimen_types": [
+      "Endoscopic biopsy"
+    ],
+    "anatomical_sources": [
+      "Gastric antrum",
+      "Duodenum"
+    ]
+  },
+  "source": "Synthetic test data",
+  "clinical_review_status": "Educational prototype, not clinically validated",
+  "licensing": "Original content. No external protocol text reproduced.",
+  "elements": [
+    {
+      "id": "fragment_count",
+      "label": "Fragment count",
+      "kind": "integer",
+      "category": "Gross examination",
+      "group": "Tissue fragments",
+      "required": true,
+      "minimum": 1
+    },
+    {
+      "id": "length",
+      "label": "Length of largest fragment",
+      "kind": "decimal",
+      "category": "Gross examination",
+      "group": "Measurements",
+      "unit": "mm",
+      "minimum": 0
+    },
+    {
+      "id": "width",
+      "label": "Width of largest fragment",
+      "kind": "decimal",
+      "category": "Gross examination",
+      "group": "Measurements",
+      "unit": "mm",
+      "minimum": 0
+    },
+    {
+      "id": "colour",
+      "label": "Colour",
+      "kind": "multiple_choice",
+      "category": "Gross examination",
+      "group": "Appearance",
+      "choices": [
+        "tan",
+        "pink",
+        "white"
+      ],
+      "allow_other": true
+    },
+    {
+      "id": "consistency",
+      "label": "Consistency",
+      "kind": "single_choice",
+      "category": "Gross examination",
+      "group": "Appearance",
+      "choices": [
+        "soft",
+        "firm"
+      ],
+      "allow_other": true
+    },
+    {
+      "id": "additional_findings",
+      "label": "Additional gross findings",
+      "kind": "text",
+      "category": "Gross examination",
+      "group": "Notes"
+    }
+  ],
+  "narrative": [
+    [
+      {
+        "pattern": "{fragment_count} tissue fragment.",
+        "when": {
+          "field": "fragment_count",
+          "equals": 1
+        }
+      },
+      {
+        "pattern": "{fragment_count} tissue fragments."
+      }
+    ],
+    [
+      {
+        "pattern": "The largest fragment measures {length} in length and {width} in width."
+      },
+      {
+        "pattern": "The largest fragment measures {length} in length."
+      },
+      {
+        "pattern": "The largest fragment measures {width} in width."
+      }
+    ],
+    [
+      {
+        "pattern": "Colour: {colour}."
+      }
+    ],
+    [
+      {
+        "pattern": "Consistency: {consistency}."
+      }
+    ],
+    [
+      {
+        "pattern": "Additional gross findings: {additional_findings}"
+      }
+    ]
+  ]
+}

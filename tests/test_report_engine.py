@@ -70,24 +70,37 @@ class ReportEngineTests(unittest.TestCase):
     def test_render_preserves_specimen_associations_and_sections(self):
         self.data["specimen_findings"] = self.data["specimen_findings"][::-1]
         text = render_report(PathologyReport.model_validate(self.data))
-        header, specimens = text.split("\nSpecimen A\n")
-        first, remainder = specimens.split("\nSpecimen B\n")
-        second, footer = remainder.split("\nDiagnostic summary\n")
+        header, sections = text.split("\nDiagnosis\n")
+        diagnoses, sections = sections.split("\nClinical information\n")
+        clinical, sections = sections.split("\nGross description\n")
+        gross, sections = sections.split("\nMicroscopic description\n")
+        microscopic, footer = sections.split("\nComments\n")
         for label in ("Patient identifier:", "Date of birth:", "Administrative gender:",
-                      "Accession number:", "Clinical history", "Clinical findings"):
+                      "Accession number:", "Type:", "Anatomical source:", "Collection date:"):
             self.assertIn(label, header)
-        for specimen in (first, second):
-            for label in ("Type:", "Anatomical source:", "Collection date:", "Gross description",
-                          "Microscopic description", "Diagnosis"):
-                self.assertIn(label, specimen)
-        self.assertIn("Two tan tissue fragments.", first)
-        self.assertIn("Mild chronic gastritis.", first)
-        self.assertIn("Three pale tissue fragments.", second)
-        self.assertIn("Duodenal mucosa without significant histologic abnormality.", second)
-        self.assertNotIn("Two tan tissue fragments.", second)
+        self.assertIn("Specimen A\nMild chronic gastritis.", diagnoses)
+        self.assertIn("Specimen B\nDuodenal mucosa without significant histologic abnormality.", diagnoses)
+        self.assertIn("Intermittent upper abdominal discomfort. Mild antral erythema at endoscopy.", clinical)
+        self.assertIn("Specimen A\nTwo tan tissue fragments.", gross)
+        self.assertIn("Specimen B\nThree pale tissue fragments.", gross)
+        self.assertIn("Specimen A\nAntral mucosa with mild chronic inflammation.", microscopic)
         self.assertNotIn("SYN-2026-002", text)
-        self.assertIn("Comments", footer)
         self.assertIn("Reporting pathologist: Dr. Example\nStatus: Draft", footer)
+
+    def test_legacy_fields_preserve_content_and_specimen_diagnoses(self):
+        samples = dict(clinical_information="Current information.", clinical_history="Original history.",
+                       clinical_findings="Original findings.", comments="Original comment.",
+                       diagnostic_summary="Original case summary.")
+        data = {**self.data, **samples}
+        report = PathologyReport.model_validate(data)
+        self.assertEqual(report.clinical_information, "Current information.\n\nClinical history:\nOriginal history."
+                         "\n\nClinical findings:\nOriginal findings.")
+        self.assertEqual(report.comments, "Original comment.\n\nLegacy diagnostic summary (case-level):"
+                         "\nOriginal case summary.")
+        self.assertEqual(report.specimen_findings, self.report.specimen_findings)
+        self.assertEqual(data["diagnostic_summary"], "Original case summary.")
+        self.assertNotIn("diagnostic_summary", report.model_dump())
+        self.assertEqual(PathologyReport.model_validate(report.model_dump()), report)
 
     def test_optional_content_is_omitted_and_render_is_deterministic(self):
         self.data.update(comments=None, specimen_findings=())

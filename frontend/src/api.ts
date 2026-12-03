@@ -1,0 +1,42 @@
+export async function api<T>(path: string, options?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, options);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new Error("Could not reach the local PathoDesk API. Check that the backend is running.");
+  }
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data === null) {
+    if (typeof data?.detail === "string") throw new Error(data.detail);
+    if (Array.isArray(data?.detail)) {
+      throw new Error(data.detail.map((issue: { loc: (string | number)[]; msg: string }) => {
+        const field = issue.loc.at(-1);
+        const labels: Record<string, string> = {
+          full_name: "Patient name", reporting_pathologist: "Reporting pathologist",
+          birth_date: "Date of birth", administrative_gender: "Sex",
+          accession_number: "Accession number", specimen_type: "Specimen type",
+          anatomical_source: "Anatomical source", specimen_name: "Specimen name", collection_date: "Collection date",
+          identifier: "Specimen identifier", value: "Patient identifier",
+        };
+        const message = issue.msg.replace(/^Value error, /, "")
+          .replace("String should have at least 1 character", "Enter a value");
+        return field && field !== "body" ? `${labels[field] ?? String(field).replaceAll("_", " ")}: ${message}` : message;
+      }).join("\n"));
+    }
+    throw new Error("The local API could not complete this request. Check that the backend is running and try again.");
+  }
+  return data as T;
+}
+
+export function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  return api<T>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+export const errorMessage = (error: unknown) =>
+  error instanceof Error ? error.message : "The request failed.";
