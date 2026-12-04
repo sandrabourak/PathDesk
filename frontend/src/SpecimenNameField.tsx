@@ -38,6 +38,22 @@ function score(name: string, query: string): number {
 export function SpecimenNameField({ value, catalog, onEdit, onSelect }: {
   value: string; catalog: SpecimenName[]; onEdit: (name: string) => void; onSelect: (entry: SpecimenName) => void;
 }) {
+  const [pending, setPending] = useState<string | null>(null);
+  return <SearchableField label="Specimen name" suggestionsLabel="Specimen suggestions"
+    value={pending ?? value} catalog={catalog} onEdit={setPending}
+    onSelect={entry => { setPending(null); onSelect(entry); }}
+    onFinish={() => {
+      if (pending !== null && pending !== value) onEdit(pending);
+      setPending(null);
+    }}
+    onCancel={() => setPending(null)} />;
+}
+
+export function SearchableField<T extends { name: string }>({ label, suggestionsLabel, value, catalog, onEdit, onSelect, onFinish, onCancel }: {
+  label: string; suggestionsLabel: string; value: string; catalog: readonly T[];
+  onEdit: (name: string) => void; onSelect: (entry: T) => void;
+  onFinish?: () => void; onCancel?: () => void;
+}) {
   const listId = useId();
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
@@ -48,23 +64,24 @@ export function SpecimenNameField({ value, catalog, onEdit, onSelect }: {
       || a.entry.name.localeCompare(b.entry.name));
   const visible = open && matches.length > 0;
 
-  function choose(entry: SpecimenName) {
+  function choose(entry: T) {
     onSelect(entry);
     setOpen(false);
     setActive(-1);
   }
 
   return <div className="specimen-name-field">
-    <Field label="Specimen name"><input role="combobox" aria-autocomplete="list" aria-expanded={visible}
+    <Field label={label}><input role="combobox" aria-autocomplete="list" aria-expanded={visible}
       aria-controls={visible ? listId : undefined}
       aria-activedescendant={visible && matches[active] ? `${listId}-${active}` : undefined}
       autoComplete="off" value={value}
       onChange={event => { onEdit(event.target.value); setActive(-1); setOpen(true); }}
       onFocus={() => setOpen(true)}
       onClick={() => setOpen(true)}
-      onBlur={() => { setOpen(false); setActive(-1); }}
+      onBlur={() => { setOpen(false); setActive(-1); onFinish?.(); }}
       onKeyDown={event => {
-        if (event.key === "Escape") { setOpen(false); setActive(-1); }
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Escape") { setOpen(false); setActive(-1); onCancel?.(); }
         if ((event.key === "ArrowDown" || event.key === "ArrowUp") && matches.length) {
           event.preventDefault();
           setOpen(true);
@@ -76,9 +93,14 @@ export function SpecimenNameField({ value, catalog, onEdit, onSelect }: {
         if (event.key === "Enter" && visible && matches[active]) {
           event.preventDefault();
           choose(matches[active].entry);
+        } else if (event.key === "Enter" && onFinish) {
+          event.preventDefault();
+          setOpen(false);
+          setActive(-1);
+          onFinish();
         }
       }} /></Field>
-    {visible && <ul id={listId} role="listbox" aria-label="Specimen suggestions">
+    {visible && <ul id={listId} role="listbox" aria-label={suggestionsLabel}>
       {matches.map(({ entry }, index) => <li key={entry.name} id={`${listId}-${index}`} role="option"
         aria-selected={index === active} onMouseDown={event => event.preventDefault()}
         onClick={() => choose(entry)}>{entry.name}</li>)}

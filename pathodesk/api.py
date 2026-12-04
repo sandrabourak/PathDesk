@@ -2,15 +2,17 @@
 
 import re
 from decimal import Decimal
-from uuid import uuid4
+from typing import Literal
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import Field
 
 from .__main__ import build_example_report
+from .drafts import RecordedLabel, ReportDraft
 from .models import Label, PathologyReport, PatientIdentifier, RecordModel
 from .reporting import render_report
-from .templates import OutputMode, SpecimenName, Template, generate_text, load_templates
+from .templates import OutputMode, SpecimenName, Template, TemplateSection, generate_text, load_templates
 
 IDENTIFIER_SYSTEM = "https://pathodesk.example/mrn"
 DECIMAL_INPUT = re.compile(r"[+-]?(?:[0-9]{1,32}(?:\.[0-9]{0,32})?|\.[0-9]{1,32})")
@@ -41,9 +43,20 @@ class DraftIdentifiers(RecordModel):
     specimen_identifier: Label
 
 
+class DraftCreated(RecordModel):
+    report_id: UUID
+    patient_id: UUID
+    patient_identifier: PatientIdentifier
+    case_id: UUID
+    accession_number: Label
+    specimen_id: UUID
+    specimen_identifier: Label
+
+
 class TemplateRequest(RecordModel):
+    template_version: RecordedLabel
     template_specimen_name: Label | None = None
-    section: Label | None = None
+    section: TemplateSection
     specimen_type: Label | None = None
     anatomical_source: Label | None = None
     mode: OutputMode | None = None
@@ -66,8 +79,20 @@ def _decimal(value: object) -> object:
 
 def _generated_text(template_id: str, request: TemplateRequest) -> str:
     template = _template(template_id)
+    if request.template_version != template.version:
+        raise HTTPException(409, "The requested template version is unavailable. Reopen the template to check its version.")
+    if request.section != template.section:
+        raise HTTPException(422, "This template does not apply to the requested report section.")
+    if (request.specimen_type is None) != (request.anatomical_source is None):
+        raise HTTPException(422, "Provide both specimen type and anatomical source for legacy applicability.")
     if request.template_specimen_name is not None:
-        applies = template.applies_to_name(request.template_specimen_name) and template.section == request.section
+        entry = next((entry for entry in template.applicability.specimen_names
+                      if entry.name == request.template_specimen_name), None)
+        applies = entry is not None
+        if entry is not None and request.specimen_type is not None and (
+            (entry.specimen_type, entry.anatomical_source) != (request.specimen_type, request.anatomical_source)
+        ):
+            raise HTTPException(422, "Legacy specimen metadata does not match the confirmed specimen name.")
     else:
         applies = request.specimen_type and request.anatomical_source and template.applies_to(
             request.specimen_type, request.anatomical_source
@@ -130,15 +155,18 @@ def generate_template(template_id: str, request: TemplateRequest) -> dict[str, s
 
 
 @app.post("/api/reports/drafts", status_code=201)
-def create_draft(request: DraftIdentifiers) -> dict:
-    return {
-        "patient_id": uuid4(),
-        "patient_identifier": PatientIdentifier(system=IDENTIFIER_SYSTEM, value=request.patient_identifier),
-        "case_id": uuid4(),
-        "accession_number": request.accession_number,
-        "specimen_id": uuid4(),
-        "specimen_identifier": request.specimen_identifier,
-    }
+def create_draft(request: DraftIdentifiers) -> DraftCreated:
+    return DraftCreated(
+        report_id=uuid4(), patient_id=uuid4(),
+        patient_identifier=PatientIdentifier(system=IDENTIFIER_SYSTEM, value=request.patient_identifier),
+        case_id=uuid4(), accession_number=request.accession_number,
+        specimen_id=uuid4(), specimen_identifier=request.specimen_identifier,
+    )
+
+
+@app.post("/api/reports/drafts/validate")
+def validate_draft(draft: ReportDraft) -> ReportDraft:
+    return draft
 
 
 @app.get("/api/reports/example")
@@ -154,9 +182,14 @@ def example_report() -> PathologyReport:
     return PathologyReport.model_validate(data)
 
 
+class ValidatedReport(RecordModel):
+    valid: Literal[True] = True
+    report: PathologyReport
+
+
 @app.post("/api/reports/validate")
-def validate_report(report: PathologyReport) -> dict[str, bool]:
-    return {"valid": True}
+def validate_report(report: PathologyReport) -> ValidatedReport:
+    return ValidatedReport(report=report)
 
 
 @app.post("/api/reports/preview")

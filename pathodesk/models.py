@@ -2,14 +2,25 @@
 
 import re
 from datetime import date
-from typing import Annotated, Self
-from uuid import UUID, uuid4
+from typing import Annotated, Literal, Self
+from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
-from pydantic import field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StrictStr, StringConstraints, TypeAdapter
+from pydantic import ValidationInfo, field_validator, model_validator
 
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, pattern=r"^[^\r\n]+$")]
-ReportText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+PatientName = Annotated[str, StringConstraints(strict=True, pattern=r"^[^\r\n]*$")]
+AdministrativeSex = Literal["female", "male", "other", "unknown"]
+
+
+def _blank_report_text_to_none(value: object) -> object:
+    # Match the browser snapshot's whitespace set, including a standalone BOM.
+    if isinstance(value, str) and all(char.isspace() or char == "\ufeff" for char in value):
+        return None
+    return value
+
+
+ReportText = Annotated[StrictStr | None, BeforeValidator(_blank_report_text_to_none)]
 REPORT_TEXT = TypeAdapter(ReportText)
 
 
@@ -33,26 +44,32 @@ class PatientIdentifier(RecordModel):
 
 
 class Specimen(RecordModel):
-    id: UUID = Field(default_factory=uuid4)
+    id: UUID
     identifier: Label
     collection_date: date | None = None
     specimen_name: Label | None = None
     template_specimen_name: Label | None = None
     specimen_type: Label | None = None
     anatomical_source: Label | None = None
+    fixative_preservation: Label | None = None
 
     @model_validator(mode="after")
     def validate_identity(self) -> Self:
         if not self.specimen_name and not (self.specimen_type and self.anatomical_source):
             raise ValueError("specimen name is required")
-        if self.template_specimen_name and self.template_specimen_name != self.specimen_name:
+        if self.template_specimen_name and (
+            self.specimen_name is None or self.template_specimen_name.lower().split() != self.specimen_name.lower().split()
+        ):
             raise ValueError("template association must match the confirmed specimen name")
         return self
 
 
 class Case(RecordModel):
-    id: UUID = Field(default_factory=uuid4)
+    id: UUID
     accession_number: Label
+    requesting_service: Label | None = None
+    requesting_physician: Label | None = None
+    date_received: date | None = None
     specimens: tuple[Specimen, ...] = ()
 
     @model_validator(mode="after")
@@ -65,12 +82,21 @@ class Case(RecordModel):
 
 
 class Patient(RecordModel):
-    id: UUID = Field(default_factory=uuid4)
+    id: UUID
     identifiers: tuple[PatientIdentifier, ...] = Field(min_length=1)
-    full_name: Label
+    given_names: PatientName
+    family_name: PatientName
     birth_date: date | None = None
-    administrative_gender: Label | None = None
+    administrative_gender: AdministrativeSex | None = None
     cases: tuple[Case, ...] = ()
+
+    @field_validator("family_name")
+    @classmethod
+    def validate_patient_name(cls, value: str, info: ValidationInfo) -> str:
+        given_names = info.data.get("given_names")
+        if given_names is not None and not (given_names.strip() or value.strip()):
+            raise ValueError("Patient name is required")
+        return value
 
     @model_validator(mode="after")
     def validate_relationships(self) -> Self:
@@ -84,23 +110,31 @@ class Patient(RecordModel):
         specimen_ids = [specimen.id for case in self.cases for specimen in case.specimens]
         if len(set(specimen_ids)) != len(specimen_ids):
             raise ValueError("a specimen ID cannot be shared across a patient's cases")
+        if len({self.id, *(case.id for case in self.cases), *specimen_ids}) != 1 + len(self.cases) + len(specimen_ids):
+            raise ValueError("patient, case and specimen IDs must be distinct")
         return self
 
 
 class SpecimenFindings(RecordModel):
     specimen_id: UUID
-    gross_description: ReportText | None = None
-    microscopic_description: ReportText | None = None
-    diagnosis: ReportText | None = None
+    gross_description: ReportText = None
+    microscopic_description: ReportText = None
+    immunohistochemistry: ReportText = None
+    special_stains: ReportText = None
+    molecular_studies: ReportText = None
+    diagnosis: ReportText = None
 
 
 class PathologyReport(RecordModel):
+    id: UUID
     patient: Patient
     case_id: UUID
     reporting_pathologist: Label
-    clinical_information: ReportText | None = None
+    pathologist_title: Label | None = None
+    report_date: date | None = None
+    clinical_information: ReportText = None
     specimen_findings: tuple[SpecimenFindings, ...] = ()
-    comments: ReportText | None = None
+    comments: ReportText = None
     signature: Label | None = None
     finalized_at: AwareDatetime | None = None
 
@@ -119,12 +153,12 @@ class PathologyReport(RecordModel):
         )
         for target, sources in destinations:
             parts = []
-            if data.get(target) is not None:
-                parts.append(REPORT_TEXT.validate_python(data[target]))
+            if (current := REPORT_TEXT.validate_python(data.get(target))) is not None:
+                parts.append(current)
             for source, label in sources:
-                previous = data.pop(source, None)
+                previous = REPORT_TEXT.validate_python(data.pop(source, None))
                 if previous is not None:
-                    parts.append(f"{label}:\n{REPORT_TEXT.validate_python(previous)}")
+                    parts.append(f"{label}:\n{previous}")
             if parts:
                 data[target] = "\n\n".join(parts)
         return data
@@ -139,6 +173,11 @@ class PathologyReport(RecordModel):
     @model_validator(mode="after")
     def validate_report(self) -> Self:
         specimen_ids = {specimen.id for specimen in self.case.specimens}
+        if self.id == self.patient.id or any(
+            self.id == case.id or any(self.id == specimen.id for specimen in case.specimens)
+            for case in self.patient.cases
+        ):
+            raise ValueError("report ID must be distinct from patient, case and specimen IDs")
         findings_ids = {findings.specimen_id for findings in self.specimen_findings}
         if len(findings_ids) != len(self.specimen_findings):
             raise ValueError("only one findings entry is allowed per specimen")

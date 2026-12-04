@@ -13,9 +13,10 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
       throw new Error(data.detail.map((issue: { loc: (string | number)[]; msg: string }) => {
         const field = issue.loc.at(-1);
         const labels: Record<string, string> = {
-          full_name: "Patient name", reporting_pathologist: "Reporting pathologist",
+          given_names: "First name", family_name: "Last name", reporting_pathologist: "Reporting pathologist",
           birth_date: "Date of birth", administrative_gender: "Sex",
-          accession_number: "Accession number", specimen_type: "Specimen type",
+          accession_number: "Accession number", requesting_service: "Requesting service", specimen_type: "Specimen type",
+          requesting_physician: "Requesting physician", date_received: "Date received", fixative_preservation: "Fixative / preservation",
           anatomical_source: "Anatomical source", specimen_name: "Specimen name", collection_date: "Collection date",
           identifier: "Specimen identifier", value: "Patient identifier",
         };

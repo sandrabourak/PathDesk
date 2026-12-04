@@ -44,6 +44,7 @@
   --pink-info: #f8edf3;
   --tint: #eef2fd;
   --tint-strong: #e5ecff;
+  --specimen-selected: #e2e8fa;
   --line: #dfe4ee;
   --divider: #e1e5ef;
   --placeholder: #596981;
@@ -172,6 +173,8 @@ h1 { font-size: var(--size-title); font-weight: var(--weight-bold); }
   text-align: center; font-size: var(--size-button); font-weight: var(--weight-semibold); }
 .button.primary { background: var(--blue-action); color: var(--white); }
 .button.primary:not(:disabled):hover { background: var(--blue-hover); }
+.button.destructive { background: var(--danger); color: var(--white); }
+.button.destructive:hover { background: #702030; }
 .button.secondary, .icon-button { color: var(--slate); background: var(--white); border-color: var(--input-line); }
 .button.secondary:not(:disabled):hover { background: var(--tint); border-color: var(--slate); }
 .icon-button:hover { background: var(--pink-icon); border-color: var(--slate); }
@@ -179,20 +182,36 @@ h1 { font-size: var(--size-title); font-weight: var(--weight-bold); }
 .nav-new { border-color: var(--blue); }
 .compact { padding: 4px 8px; }
 .icon-button { padding: 0; width: var(--touch-size); flex-shrink: 0; }
-.specimen-list { list-style: none; padding: 0; margin: 0 0 14px; display: grid; gap: 6px;
+.specimen-list { list-style: none; padding: 0; margin: 0 0 var(--space-3); display: grid; gap: var(--space-1);
   max-height: 225px; overflow-y: auto; }
-.specimen-list button { width: 100%; display: grid; grid-template-columns: minmax(0, 30%) minmax(0, 1fr) auto; text-align: left;
-  align-items: center; gap: 10px; min-height: var(--touch-size); border: 1px solid transparent; border-radius: var(--radius-control); padding: var(--space-2);
-  color: var(--navy); background: var(--white); }
-.specimen-list button:hover { background: var(--tint); }
+.specimen-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
+.specimen-row:has(.specimen-select[aria-pressed="true"]) {
+  border-color: var(--slate); box-shadow: inset 4px 0 var(--slate); background: var(--specimen-selected); }
+.specimen-select { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; text-align: left;
+  align-items: center; gap: var(--space-2); min-height: var(--touch-size); border: none;
+  border-radius: var(--radius-control); padding: var(--space-2) var(--space-1) var(--space-2) var(--space-2);
+  color: var(--navy); background: transparent; }
+.specimen-select:hover { background: var(--tint); }
+.specimen-select[aria-pressed="true"]:hover { background: transparent; }
 .specimen-list button:focus-visible { outline-offset: -3px; }
-.specimen-list button[aria-pressed="true"] { border-color: var(--blue-action); background: var(--tint); }
-.specimen-list button[aria-pressed="true"] .specimen-id { background: var(--pink-icon); }
-.specimen-id { display: grid; place-items: center; min-width: 1.8125rem; min-height: 1.8125rem; padding: 3px; background: var(--tint-strong);
+.specimen-select[aria-pressed="true"] .specimen-id { background: var(--pink); }
+.specimen-id { display: grid; place-items: center; min-width: 2rem; min-height: 2rem; max-width: 4.5rem;
+  padding: var(--space-1); text-align: center; overflow-wrap: anywhere; background: var(--tint-strong);
   border-radius: 5px; color: var(--navy); font-size: var(--size-help); font-weight: var(--weight-bold); }
 .specimen-list strong, .specimen-list small { display: block; overflow-wrap: anywhere; }
-.specimen-list strong { font-size: var(--size-ui); }
+.specimen-list strong { font-size: var(--size-ui); font-weight: var(--weight-semibold); }
+.specimen-select[aria-pressed="true"] strong { font-weight: var(--weight-bold); }
 .specimen-list small { font-size: var(--size-help); color: var(--text-secondary); }
+.specimen-selected-mark { display: grid; place-items: center; width: 1.25rem; height: 1.25rem;
+  border-radius: 50%; color: var(--white); background: var(--slate); }
+.specimen-actions { display: contents; }
+.specimen-actions-trigger { color: var(--slate); border-color: transparent; background: transparent; }
+.specimen-actions-options { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-1);
+  padding: var(--space-1) var(--space-2) var(--space-2); }
+.specimen-actions-options .specimen-remove { color: var(--danger); }
+.specimen-undo { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  margin-bottom: var(--space-4); }
 .report-editor > .panel-heading { padding: var(--space-card); padding-bottom: 0; margin: 0; }
 .editor-body { padding: var(--space-card); }
 .editor-group { display: grid; gap: var(--space-card); }
@@ -212,6 +231,9 @@ h1 { font-size: var(--size-title); font-weight: var(--weight-bold); }
 .report-field-heading :is(h3, h4) { font-size: var(--size-report-section); font-weight: var(--weight-semibold); }
 .report-field-heading .template-trigger { color: var(--slate); background: transparent; border-color: transparent; }
 .report-field-heading .template-trigger:hover { background: var(--pink-icon); }
+.report-field-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); }
+.report-section-toggle { justify-self: start; color: var(--slate); background: transparent; }
+.report-section-toggle:hover { background: var(--tint); }
 .report-field[data-section="diagnosis"] {
   padding: var(--space-2) var(--space-3) var(--space-3);
   border-inline-start: 3px solid var(--pink-edge);
@@ -271,7 +293,6 @@ h1 { font-size: var(--size-title); font-weight: var(--weight-bold); }
 .error-text { border: 1px solid var(--danger); background: var(--danger-soft); color: var(--danger);
   border-radius: 5px; padding: 7px 10px; font-size: var(--size-help); white-space: pre-line; }
 .template-preview .error-text { margin-bottom: 6px; }
-.report-preview { margin: 0; max-width: 75ch; white-space: pre-wrap; overflow-wrap: anywhere; }
 .library-entry { display: flex; gap: 10px; padding: 11px 0; }
 .library-entry + .library-entry { border-top: 1px solid var(--line); }
 .library-entry svg { color: var(--blue-action); margin-top: 3px; }
@@ -295,6 +316,10 @@ h1 { font-size: var(--size-title); font-weight: var(--weight-bold); }
   .editor-group + .editor-group { margin-top: var(--space-card); padding-top: var(--space-card); }
   .workspace-grid, .template-columns { grid-template-columns: minmax(0, 1fr); }
   .template-elements, .selected-elements { max-height: none; overflow: visible; }
+  .template-modal > .modal-scroll { flex-shrink: 1; overflow: auto; }
+  .template-modal > :is(.modal-header, .modal-footer) { flex-shrink: 0; }
+  .available-elements-list { max-height: min(28dvh, 280px); overflow: hidden auto; }
+  .available-elements-list button:focus-visible { outline-offset: -3px; }
   .workspace-heading { align-items: flex-start; flex-wrap: wrap; }
   .workspace-actions { justify-content: flex-start; }
   .workspace-actions { flex-wrap: wrap; gap: 8px; }
@@ -321,14 +346,14 @@ h1 { font-size: var(--size-title); font-weight: var(--weight-bold); }
 .library-entry h3 { font-weight: var(--weight-semibold); }
 .choice-group label { min-height: var(--touch-size); }
 .specimen-name-field [aria-selected="true"] { box-shadow: inset 3px 0 var(--blue-action); }
-[aria-pressed="true"], .element-option.included { box-shadow: inset 3px 0 var(--blue-action); }
+.element-option.included { box-shadow: inset 3px 0 var(--blue-action); }
 .modal-scroll.template-content[hidden] { display: none; }
 
 @media screen {
   :root[data-report-reading-size="compact"] { --report-reading-size: var(--size-report-compact); }
   :root[data-report-reading-size="large"] { --report-reading-size: var(--size-report-large); }
   :root[data-report-reading-size="extra-large"] { --report-reading-size: var(--size-report-extra-large); }
-  .report-field textarea, .report-preview, .reading-size-sample {
+  .report-field textarea, .reading-size-sample {
     font-size: var(--report-reading-size);
     font-weight: var(--weight-regular);
     line-height: var(--leading-report);
@@ -355,8 +380,4 @@ h1 { font-size: var(--size-title); font-weight: var(--weight-bold); }
 
 @media (max-height: 32em) {
   .modal-scroll { flex-shrink: 0; overflow: visible; }
-}
-
-@media print {
-  .report-preview { font: .9rem/1.64 ui-monospace, Consolas, monospace; max-width: none; }
 }

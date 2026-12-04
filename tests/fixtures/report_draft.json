@@ -1,0 +1,270 @@
+{
+  "id": "00000000-0000-0000-0000-000000000065",
+  "patient": {
+    "id": "00000000-0000-0000-0000-000000000066",
+    "identifiers": [
+      {
+        "system": "urn:synthetic:referrer",
+        "value": "000034"
+      },
+      {
+        "system": "https://pathodesk.example/mrn",
+        "value": "000012"
+      }
+    ],
+    "given_names": "Élodie Anne-Marie",
+    "family_name": "de l’Étoile 山田",
+    "birth_date": "1980-05-12",
+    "administrative_gender": "unknown"
+  },
+  "case": {
+    "id": "00000000-0000-0000-0000-000000000067",
+    "accession_number": "SYN-WP2-001",
+    "requesting_service": "Gastroenterology",
+    "requesting_physician": "Dr. Synthetic Referrer",
+    "date_received": "2026-01-18",
+    "specimens": [
+      {
+        "id": "00000000-0000-0000-0000-000000000068",
+        "identifier": "A",
+        "specimen_name": "Gastric antrum biopsy",
+        "collection_date": "2026-01-15",
+        "fixative_preservation": "10% neutral buffered formalin",
+        "template_specimen_name": "Gastric antrum biopsy",
+        "specimen_type": "Endoscopic biopsy",
+        "anatomical_source": "Gastric antrum",
+        "sections": {
+          "diagnosis": "Synthetic diagnosis",
+          "gross_description": "  🧪 Synthetic preface.\n\nTwo tissue fragments, as recorded.\n ",
+          "microscopic_description": "  α positive ≥ 2+\n\n  • 10 µm\n\t",
+          "immunohistochemistry": "Synthetic IHC observation.",
+          "special_stains": "Synthetic stain observation.",
+          "molecular_studies": "Synthetic molecular observation."
+        },
+        "findings_review_required": true,
+        "expanded_findings": [
+          "immunohistochemistry",
+          "special_stains"
+        ]
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000069",
+        "identifier": "B-02",
+        "specimen_name": "Synthetic custom specimen",
+        "collection_date": null,
+        "fixative_preservation": "Fresh / unfixed",
+        "template_specimen_name": null,
+        "specimen_type": null,
+        "anatomical_source": null,
+        "sections": {
+          "diagnosis": "Synthetic diagnosis B",
+          "gross_description": " \t\n",
+          "microscopic_description": "",
+          "immunohistochemistry": "",
+          "special_stains": "",
+          "molecular_studies": ""
+        },
+        "findings_review_required": false,
+        "expanded_findings": [
+          "molecular_studies"
+        ]
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000006a",
+        "identifier": "C",
+        "specimen_name": "Synthetic tissue specimen",
+        "collection_date": "2026-01-17",
+        "fixative_preservation": "Synthetic transport medium",
+        "template_specimen_name": null,
+        "specimen_type": null,
+        "anatomical_source": null,
+        "sections": {
+          "diagnosis": "",
+          "gross_description": "",
+          "microscopic_description": "Synthetic microscopy C.",
+          "immunohistochemistry": "",
+          "special_stains": "",
+          "molecular_studies": ""
+        },
+        "findings_review_required": false,
+        "expanded_findings": []
+      }
+    ]
+  },
+  "reporting_pathologist": "Dr. Example",
+  "pathologist_title": "Synthetic consultant",
+  "report_date": "2026-01-19",
+  "signature": null,
+  "finalized_at": null,
+  "sections": {
+    "clinical_information": "Case-wide synthetic context.",
+    "comments": "Synthetic case comments.\n"
+  },
+  "template_contributions": [
+    {
+      "id": "00000000-0000-0000-0000-0000000000c9",
+      "report_id": "00000000-0000-0000-0000-000000000065",
+      "template_id": "g085_general_mucosal_biopsy_gross",
+      "template_version": "0.2.1",
+      "section": "gross_description",
+      "owner": {
+        "scope": "specimen",
+        "specimen_id": "00000000-0000-0000-0000-000000000068"
+      },
+      "context": {
+        "specimen_id": "00000000-0000-0000-0000-000000000068",
+        "specimen_identifier": "A",
+        "catalog_name": "Gastric antrum biopsy",
+        "specimen_type": "Endoscopic biopsy",
+        "anatomical_source": "Gastric antrum"
+      },
+      "optional": [],
+      "inputs": {
+        "tissue_status": {
+          "choices": [
+            "Tissue identified"
+          ],
+          "other": ""
+        },
+        "count_basis": {
+          "choices": [
+            "Exact"
+          ],
+          "other": ""
+        },
+        "fragment_count": "2"
+      },
+      "mode": "narrative",
+      "generated_text": "Two tissue fragments.",
+      "inserted_text": "Two tissue fragments, as recorded.",
+      "location": {
+        "kind": "intact",
+        "start": 25,
+        "end": 59
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-0000000000ca",
+      "report_id": "00000000-0000-0000-0000-000000000065",
+      "template_id": "synthetic_gross_review",
+      "template_version": "synthetic-1",
+      "section": "gross_description",
+      "owner": {
+        "scope": "specimen",
+        "specimen_id": "00000000-0000-0000-0000-000000000068"
+      },
+      "context": {
+        "specimen_id": "00000000-0000-0000-0000-000000000068",
+        "specimen_identifier": "A",
+        "catalog_name": "Gastric antrum biopsy",
+        "specimen_type": "Endoscopic biopsy",
+        "anatomical_source": "Gastric antrum"
+      },
+      "optional": [
+        "measurement"
+      ],
+      "inputs": {
+        "measurement": [
+          "1.20",
+          "3.40"
+        ]
+      },
+      "mode": "synoptic",
+      "generated_text": "Synthetic measurement: 1.20 to 3.40 mm.",
+      "inserted_text": "Synthetic text previously edited.",
+      "location": {
+        "kind": "changed"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-0000000000cb",
+      "report_id": "00000000-0000-0000-0000-000000000065",
+      "template_id": "synthetic_clinical_context",
+      "template_version": "synthetic-1",
+      "section": "clinical_information",
+      "owner": {
+        "scope": "report"
+      },
+      "context": {
+        "specimen_id": "00000000-0000-0000-0000-000000000069",
+        "specimen_identifier": "B-02",
+        "catalog_name": "Duodenal biopsy",
+        "specimen_type": null,
+        "anatomical_source": null
+      },
+      "optional": [
+        "observation"
+      ],
+      "inputs": {
+        "observation": {
+          "choices": [
+            null
+          ],
+          "other": "  Synthetic custom value  "
+        }
+      },
+      "mode": "narrative",
+      "generated_text": "Case-wide synthetic context.",
+      "inserted_text": "Case-wide synthetic context.",
+      "location": {
+        "kind": "intact",
+        "start": 0,
+        "end": 28
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-0000000000cc",
+      "report_id": "00000000-0000-0000-0000-000000000065",
+      "template_id": "synthetic_removed_gross",
+      "template_version": "synthetic-1",
+      "section": "gross_description",
+      "owner": {
+        "scope": "specimen",
+        "specimen_id": "00000000-0000-0000-0000-000000000069"
+      },
+      "context": {
+        "specimen_id": "00000000-0000-0000-0000-000000000069",
+        "specimen_identifier": "B-02",
+        "catalog_name": "Duodenal biopsy",
+        "specimen_type": null,
+        "anatomical_source": null
+      },
+      "optional": [],
+      "inputs": {},
+      "mode": "synoptic",
+      "generated_text": "Removed synthetic content.",
+      "inserted_text": "Removed synthetic content.",
+      "location": {
+        "kind": "deleted"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-0000000000cf",
+      "report_id": "00000000-0000-0000-0000-000000000065",
+      "template_id": "synthetic_historical_comment",
+      "template_version": "synthetic-1",
+      "section": "comments",
+      "owner": {
+        "scope": "report"
+      },
+      "context": {
+        "specimen_id": "00000000-0000-0000-0000-00000000006b",
+        "specimen_identifier": "D (removed)",
+        "catalog_name": "Duodenal biopsy",
+        "specimen_type": null,
+        "anatomical_source": null
+      },
+      "optional": ["observation"],
+      "inputs": {
+        "observation": "Synthetic original comment."
+      },
+      "mode": "narrative",
+      "generated_text": "Synthetic original comment.",
+      "inserted_text": "Synthetic original comment.",
+      "location": {
+        "kind": "changed"
+      }
+    }
+  ],
+  "is_example": false
+}

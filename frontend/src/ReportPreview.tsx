@@ -1,0 +1,147 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { errorMessage, post } from "./api";
+import { administrativeSexLabels, optionalFindings, primaryPatientIdentifier, reportSnapshot, sectionNames, type Draft, type ReportSnapshot } from "./report";
+import { ErrorText, Modal } from "./ui";
+import "./reportDocument.css";
+
+const hospital = {
+  name: "Example Hospital",
+  department: "Department of Pathology",
+  institute: "Institute of Pathology",
+  address: ["123 Example Street", "00000 Example City"],
+  telephone: "+00 000 000000",
+  fax: "+00 000 000001",
+  email: "pathology@example.org",
+};
+const documentTitle = "Surgical Pathology Report";
+
+function dateLabel(value?: string | null) {
+  return value?.slice(0, 10).split("-").reverse().join("/");
+}
+
+function Detail({ label, value }: { label: string; value?: string | null }) {
+  return value ? <div><dt>{label}</dt><dd>{value}</dd></div> : null;
+}
+
+function ClinicalSection({ title, text, caseWide = false }: { title: string; text?: string | null; caseWide?: boolean }) {
+  if (text == null) return null;
+  return <section className="document-section">
+    <h3>{title}{caseWide && " (case-wide)"}</h3>
+    <p className="document-clinical-text">{text}</p>
+  </section>;
+}
+
+function ReportDocument({ report, generated, children }: { report: ReportSnapshot; generated: string; children?: ReactNode }) {
+  const { patient } = report;
+  const selectedCase = patient.cases.find(item => item.id === report.case_id)!;
+  const findings = new Map(report.specimen_findings.map(item => [item.specimen_id, item]));
+  const patientName = [patient.family_name.trim(), patient.given_names.trim()].filter(Boolean).join(", ");
+  const date = dateLabel(report.report_date);
+  const clinical = <ClinicalSection title="Clinical information" text={report.clinical_information} caseWide />;
+  return <article className="report-preview">
+    <header className="document-letterhead">
+      <div><strong>{hospital.name}</strong><div>{hospital.department}</div><div>{hospital.institute}</div></div>
+      <address>{hospital.address.map(line => <div key={line}>{line}</div>)}
+        <div>Telephone: {hospital.telephone}</div><div>Fax: {hospital.fax}</div><div>Email: {hospital.email}</div>
+      </address>
+    </header>
+    <h1>{documentTitle}</h1>
+    <p className="document-draft">Draft · Unsigned</p>
+    <div className="document-information">
+      <dl>
+        <Detail label="Patient name" value={patientName} />
+        <Detail label="Patient identifier" value={primaryPatientIdentifier(patient)?.value} />
+        <Detail label="Date of birth" value={dateLabel(patient.birth_date)} />
+        <Detail label="Sex (administrative)" value={patient.administrative_gender === null ? null : administrativeSexLabels[patient.administrative_gender]} />
+      </dl>
+      <dl>
+        <Detail label="Accession number" value={selectedCase.accession_number} />
+        <Detail label="Requesting service" value={selectedCase.requesting_service} />
+        <Detail label="Requesting physician" value={selectedCase.requesting_physician} />
+        <Detail label="Date received" value={dateLabel(selectedCase.date_received)} />
+        <Detail label={date ? "Report date" : "Draft generation date"} value={date ?? generated} />
+      </dl>
+    </div>
+    {selectedCase.specimens.length === 0 && clinical}
+    {selectedCase.specimens.map((specimen, index) => {
+      const sections = findings.get(specimen.id);
+      return <section key={specimen.id} className="document-specimen">
+        <header>
+          <h2>Specimen {specimen.identifier} — {specimen.specimen_name
+            || [specimen.specimen_type, specimen.anatomical_source].filter(Boolean).join(" · ")}</h2>
+          {specimen.collection_date && <p>Collection date: {dateLabel(specimen.collection_date)}</p>}
+          {specimen.fixative_preservation && <p>Fixative / preservation: {specimen.fixative_preservation}</p>}
+        </header>
+        <ClinicalSection title="Diagnosis" text={sections?.diagnosis} />
+        {index === 0 && clinical}
+        <ClinicalSection title="Gross description" text={sections?.gross_description} />
+        <ClinicalSection title="Microscopic description" text={sections?.microscopic_description} />
+        {optionalFindings.map(section =>
+          <ClinicalSection key={section} title={sectionNames[section]} text={sections?.[section]} />)}
+      </section>;
+    })}
+    <ClinicalSection title="Comment" text={report.comments} caseWide />
+    <section className="document-authorization">
+      <h2>Authorization</h2>
+      <dl>
+        <Detail label="Reporting pathologist" value={report.reporting_pathologist} />
+        <Detail label="Professional title" value={report.pathologist_title} />
+        <Detail label="Signature or authorization" value="Unsigned draft" />
+        <Detail label="Recorded signature (unverified)" value={report.signature} />
+        <Detail label="Recorded finalization timestamp (unverified)" value={report.finalized_at} />
+      </dl>
+    </section>
+    {children}
+  </article>;
+}
+
+// Encode every character so report identifiers cannot alter the printed CSS.
+function printString(value: string) {
+  return `"${Array.from(value, char => `\\${char.codePointAt(0)!.toString(16)} `).join("")}"`;
+}
+
+export function ReportPreview({ draft, close }: { draft: Draft; close: () => void }) {
+  const [result, setResult] = useState<{ source: Draft; report: ReportSnapshot } | { source: Draft; error: string } | null>(null);
+  const [generated] = useState(() => new Intl.DateTimeFormat("en-GB").format(new Date()));
+  const current = result?.source === draft ? result : null;
+  const report = current && "report" in current ? current.report : null;
+  const error = current && "error" in current ? current.error : "";
+  const institution = `${hospital.name} — ${hospital.department}`;
+  const identifier = `Patient identifier: ${report ? primaryPatientIdentifier(report.patient)?.value ?? "" : ""}`;
+  useEffect(() => {
+    const controller = new AbortController();
+    post<{ valid: true; report: ReportSnapshot }>("/reports/validate", reportSnapshot(draft), controller.signal)
+      .then(({ valid, report }) => {
+        if (controller.signal.aborted) return;
+        if (valid !== true || !report) throw new Error("The local API did not return a validated report.");
+        setResult({ source: draft, report });
+      })
+      .catch(cause => { if (!controller.signal.aborted) setResult({ source: draft, error: errorMessage(cause) }); });
+    return () => controller.abort();
+  }, [draft]);
+  useEffect(() => {
+    const previous = document.title;
+    document.title = documentTitle;
+    return () => { document.title = previous; };
+  }, []);
+
+  const accession = report?.patient.cases.find(item => item.id === report.case_id)?.accession_number ?? draft.accession;
+  return <Modal title="Report preview" subtitle={accession} close={close} size="report-preview-modal">
+    <div className="modal-scroll document-viewport">
+      {report ? <ReportDocument report={report} generated={generated}>
+        <footer className="document-footer"><span>{institution}</span><span>{identifier}</span></footer>
+      </ReportDocument> : error ? <ErrorText message={error} /> : <p role="status">Validating draft and preparing preview…</p>}
+    </div>
+    <footer className="modal-footer">
+      <button className="button secondary" onClick={close}>Back to report</button>
+      <button className="button primary" disabled={!report} onClick={() => { if (report) window.print(); }}>Print / Save PDF</button>
+    </footer>
+    {report && createPortal(<div className="report-print">
+      <style>{`@media print { @page pathology {
+        @bottom-left { content: ${printString(`${institution}\n${identifier}`)}; white-space: pre; }
+      } }`}</style>
+      <ReportDocument report={report} generated={generated} />
+    </div>, document.body)}
+  </Modal>;
+}

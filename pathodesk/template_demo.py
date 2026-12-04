@@ -1,7 +1,7 @@
 """Interactive, in-memory template demonstration for a synthetic case."""
 
 from decimal import Decimal, InvalidOperation
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from .__main__ import build_example_report
 from .models import PathologyReport, Specimen, SpecimenFindings
@@ -14,8 +14,8 @@ def build_demo_report() -> PathologyReport:
     data = report.model_dump()
     case = data["patient"]["cases"][0]
     case["specimens"] += (
-        Specimen(identifier="C", specimen_type="Polypectomy", anatomical_source="Colon"),
-        Specimen(identifier="D", specimen_type="Breast resection", anatomical_source="Breast"),
+        Specimen(id=uuid4(), identifier="C", specimen_type="Polypectomy", anatomical_source="Colon"),
+        Specimen(id=uuid4(), identifier="D", specimen_type="Breast resection", anatomical_source="Breast"),
     )
     return PathologyReport.model_validate(data)
 

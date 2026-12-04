@@ -48,7 +48,7 @@ for (const template of catalog) {
     await page.getByRole("option", { name: specimenName, exact: true }).click();
     const label = labels[template.section];
     await page.getByRole("button", { name: `Open templates for ${label}` }).click();
-    const dialog = page.getByRole("dialog", { name: "Reporting templates" });
+    const dialog = page.getByRole("dialog", { name: `${label} template` });
     await dialog.getByLabel("Applicable template").selectOption(template.id);
     if (!field.required) {
       await dialog.getByRole("button", { name: `Add ${field.label}`, exact: true }).click();

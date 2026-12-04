@@ -18,8 +18,8 @@ class ReportEngineTests(unittest.TestCase):
         patient = self.report.patient
         first_case, second_case = patient.cases
         first, second = first_case.specimens
-        ids = {patient.id, first_case.id, second_case.id, first.id, second.id}
-        self.assertEqual(len(ids), 5)
+        ids = {self.report.id, patient.id, first_case.id, second_case.id, first.id, second.id}
+        self.assertEqual(len(ids), 6)
         self.assertEqual(self.report.case, first_case)
 
     def test_patient_identifier_serializes_to_fhir_fields(self):
@@ -31,12 +31,88 @@ class ReportEngineTests(unittest.TestCase):
             with self.subTest(system=system, value=value), self.assertRaises(ValidationError):
                 PatientIdentifier(system=system, value=value)
         with self.assertRaises(ValidationError):
-            Patient(full_name="Synthetic Patient", identifiers=[])
+            Patient(id=uuid4(), given_names="Synthetic", family_name="Patient", identifiers=[])
+
+    def test_explicit_name_components_round_trip_without_guessing(self):
+        data = self.data["patient"]
+        for given, family in [
+            ("Synthetic", "Example"), ("Synthetic Anne Marie", "van der Meer"),
+            ("Jean-Luc", "O'Neill"), ("Élodie", "García-Márquez"), ("明 美", "山田"),
+            ("", "Synthetic"), ("Synthetic", ""),
+        ]:
+            with self.subTest(given=given, family=family):
+                report = PathologyReport.model_validate({
+                    **self.data, "patient": {**data, "given_names": given, "family_name": family},
+                })
+                restored = PathologyReport.model_validate_json(report.model_dump_json())
+                self.assertEqual((restored.patient.given_names, restored.patient.family_name), (given, family))
+                display = " ".join(filter(None, (given, family)))
+                self.assertIn(f"Patient: {display}\n", render_report(restored))
+        with self.assertRaises(ValidationError):
+            Patient.model_validate({**data, "given_names": "", "family_name": " "})
+        legacy = {key: value for key, value in data.items() if key not in {"given_names", "family_name"}}
+        with self.assertRaises(ValidationError):
+            Patient.model_validate({**legacy, "full_name": "Synthetic Ambiguous Name"})
+
+    def test_report_id_is_required_distinct_and_round_trips(self):
+        report_id = self.report.id
+        reconstructed = PathologyReport.model_validate_json(self.report.model_dump_json())
+        edited = PathologyReport.model_validate({**reconstructed.model_dump(), "comments": "Synthetic edit."})
+        self.assertEqual(edited.id, report_id)
+        self.assertNotIn(str(report_id), render_report(edited))
+        for invalid in ("invalid UUID", self.report.patient.id, self.report.case_id, self.report.case.specimens[0].id):
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                PathologyReport.model_validate({**self.data, "id": invalid})
+        with self.assertRaises(ValidationError):
+            PathologyReport.model_validate({key: value for key, value in self.data.items() if key != "id"})
+
+    def test_each_narrative_field_normalizes_only_blank_values(self):
+        multiline = "  α positive ≥ 2+\n\n  • 10 µm, β-catenin\n\t"
+        specimen_fields = ("gross_description", "microscopic_description", "immunohistochemistry",
+                           "special_stains", "molecular_studies", "diagnosis")
+        for field in ("clinical_information", "comments", *specimen_fields):
+            for value, expected in ((None, None), ("", None), (" \n\t\u00a0\u0085\ufeff", None),
+                                    ("Synthetic normal text.", "Synthetic normal text."), (multiline, multiline)):
+                with self.subTest(field=field, value=value):
+                    findings = {"specimen_id": self.report.case.specimens[0].id}
+                    target = findings if field in specimen_fields else {}
+                    target[field] = value
+                    payload = {**self.data, **({field: value} if target is not findings else {}),
+                               "specimen_findings": (findings,)}
+                    report = PathologyReport.model_validate(payload)
+                    record = report.specimen_findings[0] if field in specimen_fields else report
+                    self.assertEqual(record.model_dump()[field], expected)
+                    if value is None:
+                        (findings if field in specimen_fields else payload).pop(field)
+                        result = PathologyReport.model_validate(payload)
+                        record = result.specimen_findings[0] if field in specimen_fields else result
+                        self.assertIsNone(record.model_dump()[field])
+                    for invalid in (7, False, [], {"text": "synthetic"}):
+                        with self.assertRaises(ValidationError):
+                            if field in specimen_fields:
+                                PathologyReport.model_validate({**payload, "specimen_findings": ({**findings, field: invalid},)})
+                            else:
+                                PathologyReport.model_validate({**payload, field: invalid})
+
+    def test_administrative_sex_values_and_display(self):
+        for value in (None, "female", "male", "other", "unknown"):
+            with self.subTest(value=value):
+                report = PathologyReport.model_validate({
+                    **self.data, "patient": {**self.data["patient"], "administrative_gender": value},
+                })
+                self.assertEqual(report.model_dump()["patient"]["administrative_gender"], value)
+                if value is None:
+                    self.assertNotIn("Administrative gender:", render_report(report))
+                else:
+                    self.assertIn(f"Administrative gender: {value.capitalize()}", render_report(report))
+        for value in ("", "Unsupported", "Female", 3):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                Patient.model_validate({**self.data["patient"], "administrative_gender": value})
 
     def test_invalid_specimen_date(self):
         with self.assertRaises(ValidationError):
             Specimen(
-                identifier="A", specimen_type="Biopsy", anatomical_source="Stomach",
+                id=uuid4(), identifier="A", specimen_type="Biopsy", anatomical_source="Stomach",
                 collection_date="2026-02-30",
             )
 
@@ -44,7 +120,7 @@ class ReportEngineTests(unittest.TestCase):
         first = self.report.case.specimens[0]
         second = Specimen.model_validate({**first.model_dump(), "id": uuid4()})
         with self.assertRaisesRegex(ValidationError, "specimen identifiers must be unique"):
-            Case(accession_number="SYN-DUP", specimens=(first, second))
+            Case(id=uuid4(), accession_number="SYN-DUP", specimens=(first, second))
 
     def test_same_specimen_label_is_allowed_in_another_case(self):
         patient = self.data["patient"]
@@ -108,14 +184,14 @@ class ReportEngineTests(unittest.TestCase):
         text = render_report(report)
         self.assertEqual(text, render_report(report))
         self.assertIn("Specimen B", text)
-        for label in ("Comments", "Gross description", "Diagnosis", "Signature:"):
+        for label in ("Comments", "Gross description", "Diagnosis", "Recorded signature (unverified):"):
             self.assertNotIn(label, text)
 
     def test_complete_signature_metadata_is_displayed(self):
         self.data.update(signature="Dr. Example", finalized_at=datetime(2026, 1, 16, tzinfo=timezone.utc))
         text = render_report(PathologyReport.model_validate(self.data))
-        self.assertIn("Status: Finalized\nSignature: Dr. Example", text)
-        self.assertIn("Finalized at: 2026-01-16T00:00:00+00:00", text)
+        self.assertIn("Status: Draft (unsigned)\nRecorded signature (unverified): Dr. Example", text)
+        self.assertIn("Recorded finalization timestamp (unverified): 2026-01-16T00:00:00+00:00", text)
 
     def test_partial_or_timezone_naive_finalization_is_rejected(self):
         for fields in (

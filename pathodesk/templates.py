@@ -17,6 +17,8 @@ ElementId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*$")]
 CHOICE_KINDS = ("single_choice", "multiple_choice")
 NUMERIC_KINDS = ("integer", "decimal", "range")
 OutputMode = Literal["narrative", "synoptic"]
+TemplateSection = Literal["clinical_information", "gross_description", "microscopic_description",
+                          "immunohistochemistry", "diagnosis", "comments"]
 SelectedValue = str | int | Decimal | tuple[str, ...] | tuple[Decimal, Decimal]
 TEMPLATE_DIRECTORY = Path(__file__).resolve().parents[1] / "templates"
 
@@ -111,9 +113,7 @@ class Template(RecordModel):
     id: ElementId
     version: Label
     label: Label
-    section: Literal[
-        "clinical_information", "gross_description", "microscopic_description", "diagnosis", "comments"
-    ]
+    section: TemplateSection
     applicability: Applicability
     source: Label
     clinical_review_status: Label

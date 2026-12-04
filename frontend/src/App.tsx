@@ -1,18 +1,30 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { api, errorMessage, post } from "./api";
 import {
-  blankSpecimen, commitTemplate, emptyDraft, exampleDraft, reportSnapshot, sectionContributions, sectionNames, sectionText,
-  updateSection, type Draft, type NewDraft, type Section, type Specimen, type SpecimenName,
+  administrativeSexLabels, blankSpecimen, changeDraftSpecimen, commitTemplate, emptyDraft, exampleDraft, sectionContributions, sectionNames, sectionText,
+  hasSpecimenFindings, normalizedSpecimenName, optionalFindings, primaryPatientIdentifier,
+  specimenIdentityChanged, updatePrimaryPatientIdentifier, updateSection,
+  type Draft, type NewDraft, type OptionalFinding, type Section, type Specimen, type SpecimenIdentity, type SpecimenName,
 } from "./report";
 import { TemplateDialog, type TemplateSummary } from "./TemplateDialog";
-import { SpecimenNameField } from "./SpecimenNameField";
+import { SearchableField, SpecimenNameField } from "./SpecimenNameField";
+import { SpecimenList, specimenLabel, type SpecimenAction } from "./SpecimenList";
 import { ErrorText, Field, Icon, Modal } from "./ui";
 import { Logo } from "./Logo";
+import { ReportPreview } from "./ReportPreview";
 
 type EditorModal = "new" | "specimen" | "preview" | "library" | "settings" | null;
 const readingSizes = ["compact", "comfortable", "large", "extra-large"] as const;
 type ReadingSize = typeof readingSizes[number];
 const readingSizeKey = "pathodesk.report-reading-size";
+const requestingServices = [
+  "Gastroenterology", "General Surgery", "Visceral Surgery", "Internal Medicine", "Dermatology", "Gynecology",
+  "Urology", "Oncology", "Hematology", "Pulmonology", "Ear, Nose and Throat", "Other",
+];
+const preservationOptions = [
+  "10% neutral buffered formalin", "Formalin (unspecified)", "Fresh / unfixed", "Alcohol-based fixative",
+  "Bouin solution", "Michel transport medium", "Glutaraldehyde", "Saline", "Other",
+].map(name => ({ name }));
 
 function isReadingSize(value: string | null): value is ReadingSize {
   return readingSizes.some(size => size === value);
@@ -79,24 +91,6 @@ function AddSpecimen({ close, add, specimens }: {
   </Modal>;
 }
 
-function ReportPreview({ draft, close }: { draft: Draft; close: () => void }) {
-  const [result, setResult] = useState<{ text?: string; error?: string } | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    post<{ text: string }>("/reports/preview", reportSnapshot(draft), controller.signal)
-      .then(data => { if (!controller.signal.aborted) setResult(data); })
-      .catch(error => { if (!controller.signal.aborted) setResult({ error: errorMessage(error) }); });
-    return () => controller.abort();
-  }, [draft]);
-  return <Modal title="Report preview" subtitle={draft.accession} close={close} size="preview-modal">
-    <div className="modal-scroll">
-      {result ? <><ErrorText message={result.error ?? ""} />{result.text && <pre className="report-preview">{result.text}</pre>}</>
-        : <p role="status">Validating draft and generating preview…</p>}
-    </div>
-    <footer className="modal-footer"><button className="button secondary" onClick={close}>Back to report</button></footer>
-  </Modal>;
-}
-
 function TemplateLibrary({ close }: { close: () => void }) {
   const [templates, setTemplates] = useState<TemplateSummary[] | null>(null);
   const [error, setError] = useState("");
@@ -121,52 +115,73 @@ function TemplateLibrary({ close }: { close: () => void }) {
   </Modal>;
 }
 
-function Metadata({ draft, selected, select, update, add, catalog }: {
-  draft: Draft; selected: Specimen; select: (id: string) => void; update: DraftEditor; add: () => void;
+function Metadata({ draft, selected, select, update, add, catalog, onSpecimenAction }: {
+  draft: Draft; selected?: Specimen; select: (id: string) => void; update: DraftEditor; add: () => void;
+  onSpecimenAction: (id: string, action: SpecimenAction) => void;
   catalog: SpecimenName[];
 }) {
+  function changeIdentity(identity: SpecimenIdentity) {
+    if (!selected) return;
+    const needsReview = specimenIdentityChanged(selected, identity) && hasSpecimenFindings(draft, selected);
+    if (needsReview && !window.confirm(
+      "Changing the specimen name may affect the applicability of its existing findings and templates. Keep the existing findings for review?",
+    )) return;
+    if (selected.specimen_name === identity.specimen_name && !specimenIdentityChanged(selected, identity)) return;
+    updateSpecimen({ ...identity, findingsReviewRequired: needsReview || selected.findingsReviewRequired });
+  }
+
   function updateSpecimen(fields: Partial<Omit<Specimen, "id" | "sections">>) {
     update(previous => ({
-      ...previous, specimens: previous.specimens.map(item => item.id === selected.id ? { ...item, ...fields } : item),
+      ...previous, specimens: previous.specimens.map(item => item.id === selected?.id ? { ...item, ...fields } : item),
     }));
   }
   return <aside className="metadata" aria-label="Patient and specimen information">
     <section className="panel metadata-panel">
       <header className="panel-heading"><span className="section-icon"><Icon name="user" /></span><h2>Patient information</h2></header>
       <div className="form-stack">
-        <Field label="Patient identifier"><input value={draft.identifier.value} onChange={event =>
-          update(previous => ({ ...previous, identifier: { ...previous.identifier, value: event.target.value } }))} /></Field>
+        <Field label="Patient identifier"><input value={primaryPatientIdentifier(draft)?.value ?? ""} onChange={event =>
+          update(previous => updatePrimaryPatientIdentifier(previous, event.target.value))} /></Field>
         <div className="field-pair">
-          <Field label="First name"><input value={draft.firstName}
-            onChange={event => update(previous => ({ ...previous, firstName: event.target.value }))} /></Field>
-          <Field label="Last name"><input value={draft.lastName}
-            onChange={event => update(previous => ({ ...previous, lastName: event.target.value }))} /></Field>
+          <Field label="First name"><input value={draft.givenNames}
+            onChange={event => update(previous => ({ ...previous, givenNames: event.target.value }))} /></Field>
+          <Field label="Last name"><input value={draft.familyName}
+            onChange={event => update(previous => ({ ...previous, familyName: event.target.value }))} /></Field>
         </div>
         <div className="field-pair">
           <Field label="Date of birth"><input type="date" value={draft.birthDate}
             onChange={event => update(previous => ({ ...previous, birthDate: event.target.value }))} /></Field>
-          <Field label="Sex (administrative)"><select value={draft.sex}
-            onChange={event => update(previous => ({ ...previous, sex: event.target.value }))}>
-            <option value="">Select</option><option value="female">Female</option><option value="male">Male</option>
-            <option value="other">Other</option><option value="unknown">Unknown</option>
+          <Field label="Sex (administrative)"><select value={draft.sex ?? ""}
+            onChange={event => update(previous => ({ ...previous,
+              sex: event.target.value ? event.target.value as keyof typeof administrativeSexLabels : null,
+            }))}>
+            <option value="">Select</option>
+            {Object.entries(administrativeSexLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></Field>
         </div>
       </div>
     </section>
     <section className="panel metadata-panel">
-      <header className="panel-heading split-heading"><div><span className="section-icon"><Icon name="specimen" /></span>
-        <h2>Specimens</h2></div><button className="button secondary compact" onClick={add}><Icon name="plus" size={14} /> Add specimen</button></header>
-      <ul className="specimen-list" aria-label="Case specimens">
-        {draft.specimens.map(item => <li key={item.id}>
-          <button type="button" aria-pressed={item.id === selected.id} onClick={() => select(item.id)}>
-            <span className="specimen-id" aria-hidden="true">{item.identifier.slice(0, 3) || "—"}</span>
-            <span><strong>Specimen {item.identifier || "(unlabelled)"}</strong>
-              <small>{item.specimen_name || "Details pending"}</small></span>
-            {item.id === selected.id && <Icon name="check" size={16} />}
-          </button>
-        </li>)}
-      </ul>
+      <header className="panel-heading"><h2>Case information</h2></header>
       <div className="form-stack">
+        <Field label="Requesting service"><input list="requesting-services" autoComplete="off"
+          value={draft.requestingService ?? ""}
+          onChange={event => update(previous => ({ ...previous, requestingService: event.target.value }))} /></Field>
+        <Field label="Requesting physician"><input value={draft.requestingPhysician ?? ""}
+          onChange={event => update(previous => ({ ...previous, requestingPhysician: event.target.value }))} /></Field>
+        <Field label="Date received"><input type="date" value={draft.dateReceived ?? ""}
+          onChange={event => update(previous => ({ ...previous, dateReceived: event.target.value }))} /></Field>
+      </div>
+      <datalist id="requesting-services">
+        {requestingServices.map(service => <option key={service} value={service} />)}
+      </datalist>
+    </section>
+    <section className="panel metadata-panel">
+      <header className="panel-heading split-heading"><div><span className="section-icon"><Icon name="specimen" /></span>
+        <h2>Specimens</h2></div><button id="add-specimen" className="button secondary compact" onClick={add}><Icon name="plus" size={14} /> Add specimen</button></header>
+      {draft.specimens.length > 0
+        ? <SpecimenList specimens={draft.specimens} selectedId={selected?.id} select={select} onAction={onSpecimenAction} />
+        : <p className="empty-note">No specimens in this draft.</p>}
+      {selected && <div className="form-stack">
         <div className="field-pair">
           <Field label="Specimen identifier"><input value={selected.identifier}
             onChange={event => updateSpecimen({ identifier: event.target.value })} /></Field>
@@ -174,17 +189,31 @@ function Metadata({ draft, selected, select, update, add, catalog }: {
             onChange={event => updateSpecimen({ collection_date: event.target.value })} /></Field>
         </div>
         <SpecimenNameField key={selected.id} value={selected.specimen_name} catalog={catalog}
-          onEdit={name => updateSpecimen({ specimen_name: name, template_specimen_name: null,
-            specimen_type: null, anatomical_source: null })}
-          onSelect={entry => updateSpecimen({ specimen_name: entry.name, template_specimen_name: entry.name,
+          onEdit={name => {
+            const sameName = normalizedSpecimenName(name) === normalizedSpecimenName(selected.specimen_name);
+            changeIdentity({ specimen_name: name, template_specimen_name: sameName ? selected.template_specimen_name : null,
+              specimen_type: sameName ? selected.specimen_type : null,
+              anatomical_source: sameName ? selected.anatomical_source : null });
+          }}
+          onSelect={entry => changeIdentity({ specimen_name: entry.name, template_specimen_name: entry.name,
             specimen_type: entry.specimen_type, anatomical_source: entry.anatomical_source })} />
-      </div>
+        {selected.findingsReviewRequired && <div>
+          <p className="fine-print" role="status">Review retained findings for {specimenLabel(selected)}.</p>
+          <button type="button" className="button secondary compact"
+            onClick={() => updateSpecimen({ findingsReviewRequired: false })}>Acknowledge review</button>
+        </div>}
+        <SearchableField key={`preservation-${selected.id}`} label="Fixative / preservation"
+          suggestionsLabel="Preservation suggestions" value={selected.fixative_preservation ?? ""} catalog={preservationOptions}
+          onEdit={name => updateSpecimen({ fixative_preservation: name })}
+          onSelect={entry => updateSpecimen({ fixative_preservation: entry.name })} />
+      </div>}
     </section>
   </aside>;
 }
 
-function SectionField({ section, value, change, openTemplate }: {
+function SectionField({ section, value, change, openTemplate, onRemove, placeholder }: {
   section: Section; value: string; change: (value: string) => void; openTemplate?: () => void;
+  onRemove?: () => void; placeholder?: string;
 }) {
   const id = useId();
   const name = sectionNames[section];
@@ -192,36 +221,80 @@ function SectionField({ section, value, change, openTemplate }: {
   return <div className="report-field" data-section={section}>
     <div className="report-field-heading">
       <Heading><label htmlFor={id}>{name}</label></Heading>
-      {openTemplate && <button className="icon-button template-trigger" type="button"
+      {(openTemplate || onRemove) && <div className="report-field-actions">
+        {onRemove && <button className="button report-section-toggle" type="button"
+          aria-label={`Remove ${name.toLowerCase()} section`} onClick={onRemove}>Remove</button>}
+        {openTemplate && <button className="icon-button template-trigger" type="button"
         title={`Open ${name.toLowerCase()} template`} aria-label={`Open templates for ${name}`} onClick={openTemplate}>
         <Icon name="template" size={17} />
-      </button>}
+        </button>}
+      </div>}
     </div>
     <textarea id={id} rows={section === "diagnosis" ? 3 : 2}
-      placeholder={`Enter ${name.toLowerCase()}…`} value={value}
+      placeholder={placeholder ?? `Enter ${name.toLowerCase()}…`} value={value}
       onChange={event => change(event.target.value)} />
   </div>;
 }
 
+function OptionalFindingField({ specimen, section, update, openTemplate, hasSavedForm }: {
+  specimen: Specimen; section: OptionalFinding; update: DraftEditor; openTemplate?: () => void; hasSavedForm: boolean;
+}) {
+  const { id: specimenId } = specimen;
+  const value = specimen.sections[section] ?? "";
+  const name = sectionNames[section];
+  const expanded = specimen.expandedFindings?.includes(section);
+
+  function setExpanded(draft: Draft, visible: boolean): Draft {
+    return { ...draft, specimens: draft.specimens.map(item => {
+      if (item.id !== specimenId) return item;
+      const active = (item.expandedFindings ?? []).filter(entry => entry !== section);
+      return { ...item, expandedFindings: visible ? [...active, section] : active };
+    }) };
+  }
+
+  function remove() {
+    if ((value.trim() || hasSavedForm) &&
+      !window.confirm(`Remove this specimen’s ${name} section, its findings and any saved template forms for this section?`)) return;
+    update(previous => ({
+      ...setExpanded(updateSection(previous, specimenId, section, ""), false),
+      templateContributions: previous.templateContributions.filter(item =>
+        item.owner.scope !== "specimen" || item.owner.specimenId !== specimenId || item.section !== section),
+    }));
+  }
+
+  return expanded || value
+    ? <SectionField section={section} value={value} openTemplate={openTemplate} onRemove={remove}
+      placeholder={section === "immunohistochemistry" ? "Enter immunohistochemical findings..." : `Enter ${name.toLowerCase()} findings...`}
+      change={text => update(previous => setExpanded(updateSection(previous, specimenId, section, text), true))} />
+    : <button className="button report-section-toggle" type="button" onClick={() => update(previous => setExpanded(previous, true))}>
+      <Icon name="plus" size={16} /> Add {name.toLowerCase()}
+    </button>;
+}
+
 function ReportEditor({ draft, selected, update, onTemplate }: {
-  draft: Draft; selected: Specimen; update: DraftEditor; onTemplate: (section: Section) => void;
+  draft: Draft; selected?: Specimen; update: DraftEditor; onTemplate: (section: Section) => void;
 }) {
   function field(section: Section, withTemplate = false) {
-    return <SectionField key={section} section={section} value={sectionText(draft, selected.id, section)}
-      change={value => update(previous => updateSection(previous, selected.id, section, value))}
-      openTemplate={withTemplate ? () => onTemplate(section) : undefined} />;
+    const specimenId = selected?.id ?? "";
+    return <SectionField key={section} section={section} value={sectionText(draft, specimenId, section)}
+      change={value => update(previous => updateSection(previous, specimenId, section, value))}
+      openTemplate={withTemplate && (selected || sectionContributions(draft, specimenId, section).length)
+        ? () => onTemplate(section) : undefined} />;
   }
   return <section className="panel report-editor" aria-label="Report editor">
     <header className="panel-heading"><span className="section-icon"><Icon name="file" /></span><h2>Report content</h2></header>
     <div className="editor-body">
       <div className="editor-group">
-        {field("diagnosis", true)}
+        {selected && field("diagnosis", true)}
         {field("clinical_information", true)}
       </div>
-      <section className="editor-group"><h3 className="report-group-title">Specimen findings</h3>
+      {selected && <section className="editor-group"><h3 className="report-group-title">Specimen findings</h3>
         {field("gross_description", true)}
         {field("microscopic_description", true)}
-      </section>
+        {optionalFindings.map(section => <OptionalFindingField key={section} specimen={selected} section={section}
+          update={update} hasSavedForm={sectionContributions(draft, selected.id, section).length > 0}
+          openTemplate={section === "immunohistochemistry" ? () => onTemplate(section) : undefined} />)}
+      </section>}
       <section className="editor-group"><h3 className="report-group-title">Report details</h3>{field("comments")}
         <Field label="Reporting pathologist"><input value={draft.pathologist}
           onChange={event => update(previous => ({ ...previous, pathologist: event.target.value }))} /></Field>
@@ -230,10 +303,10 @@ function ReportEditor({ draft, selected, update, onTemplate }: {
   </section>;
 }
 
-export function App() {
+export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {}) {
   const [readingSize, setReadingSize] = useState(initialReadingSize);
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [selectedId, setSelectedId] = useState("");
+  const [draft, setDraft] = useState<Draft | null>(initialDraft);
+  const [selectedId, setSelectedId] = useState(initialDraft?.specimens[0]?.id ?? "");
   const [dirty, setDirty] = useState(false);
   const [modal, setModal] = useState<EditorModal>(null);
   const [target, setTarget] = useState<{ specimenId: string; section: Section } | null>(null);
@@ -241,8 +314,12 @@ export function App() {
   const [error, setError] = useState("");
   const [catalog, setCatalog] = useState<SpecimenName[]>([]);
   const [createRequest, setCreateRequest] = useState<AbortController | null>(null);
+  const [specimenAction, setSpecimenAction] = useState<{ id: string; action: SpecimenAction } | null>(null);
+  const [removal, setRemoval] = useState<{ draft: Draft; selectedId: string; dirty: boolean } | null>(null);
+  const cancelSpecimenAction = useRef<HTMLButtonElement>(null);
   const selected = draft?.specimens.find(item => item.id === selectedId);
-  const targetSpecimen = target && draft?.specimens.find(item => item.id === target.specimenId);
+  const actionSpecimen = specimenAction && draft?.specimens.find(item => item.id === specimenAction.id);
+  const targetSpecimen = target ? draft?.specimens.find(item => item.id === target.specimenId) : undefined;
 
   useEffect(() => {
     document.documentElement.dataset.reportReadingSize = readingSize;
@@ -288,6 +365,7 @@ export function App() {
   }
 
   function openDraft(next: Draft, modified: boolean) {
+    setRemoval(null);
     setDraft(next);
     setSelectedId(next.specimens[0]?.id ?? "");
     setDirty(modified);
@@ -324,12 +402,49 @@ export function App() {
   }
 
   function update(edit: (draft: Draft) => Draft) {
-    setDraft(previous => previous ? edit(previous) : previous);
+    setRemoval(null);
+    setDraft(previous => {
+      if (!previous) return previous;
+      const next = edit(previous);
+      return { ...next, specimens: next.specimens.map(specimen =>
+        specimen.findingsReviewRequired && !hasSpecimenFindings(next, specimen)
+          ? { ...specimen, findingsReviewRequired: false } : specimen) };
+    });
     setDirty(true);
   }
 
   function openNew() { setError(""); setModal("new"); }
 
+  function focusSpecimen(id: string) {
+    requestAnimationFrame(() => document.getElementById(id ? `select-specimen-${id}` : "add-specimen")?.focus());
+  }
+
+  function confirmSpecimenAction() {
+    if (!draft || !specimenAction || !actionSpecimen) return;
+    const { id, action } = specimenAction;
+    const next = changeDraftSpecimen(draft, id, action);
+    if (action === "remove") {
+      setRemoval({ draft, selectedId, dirty });
+      const index = draft.specimens.findIndex(item => item.id === id);
+      const nextId = selectedId === id ? next.specimens[Math.min(index, next.specimens.length - 1)]?.id ?? "" : selectedId;
+      setSelectedId(nextId);
+      focusSpecimen(nextId);
+    } else {
+      setRemoval(null);
+    }
+    setDraft(next);
+    setDirty(true);
+    setSpecimenAction(null);
+  }
+
+  function undoRemoval() {
+    if (!removal) return;
+    setDraft(removal.draft);
+    setSelectedId(removal.selectedId);
+    setDirty(removal.dirty);
+    setRemoval(null);
+    focusSpecimen(removal.selectedId);
+  }
 
   return <>
     <header className="topbar"><div className="topbar-inner">
@@ -364,11 +479,15 @@ export function App() {
         </div>
         {!modal && <ErrorText message={error} />}
       </section>}
-      {draft && selected && <div className="workspace-grid">
+      {removal && <div className="specimen-undo">
+        <p role="status">Specimen removed. Undo is available until the next draft edit.</p>
+        <button type="button" className="button secondary" onClick={undoRemoval}>Undo removal</button>
+      </div>}
+      {draft && <div className="workspace-grid">
         <Metadata draft={draft} selected={selected} select={setSelectedId} update={update} catalog={catalog}
-          add={() => setModal("specimen")} />
+          add={() => setModal("specimen")} onSpecimenAction={(id, action) => setSpecimenAction({ id, action })} />
         <ReportEditor draft={draft} selected={selected} update={update} onTemplate={section =>
-          setTarget({ specimenId: selected.id, section })} />
+          setTarget({ specimenId: selected?.id ?? "", section })} />
       </div>}
     </main>
     {modal === "new" && <NewReport close={close} create={create} pending={busy} error={error} />}
@@ -378,6 +497,22 @@ export function App() {
     }} />}
     {modal === "preview" && draft && <ReportPreview draft={draft} close={close} />}
     {modal === "library" && <TemplateLibrary close={close} />}
+    {specimenAction && actionSpecimen && <Modal
+      title={specimenAction.action === "reset" ? "Reset specimen" : "Remove specimen"}
+      subtitle={[specimenLabel(actionSpecimen), actionSpecimen.specimen_name.trim()].filter(Boolean).join(" · ")}
+      close={() => setSpecimenAction(null)} size="small-modal" initialFocus={cancelSpecimenAction}>
+      <div className="modal-scroll">
+        <p>{specimenAction.action === "reset"
+          ? "Clear this specimen’s findings, optional sections, saved specimen templates and review indication. Its identity, metadata and shared report content and templates will remain."
+          : "Remove this specimen, its draft findings, and its specimen-owned template forms. Shared report content, shared template forms, and other specimens will remain."}</p>
+      </div>
+      <footer className="modal-footer">
+        <button type="button" ref={cancelSpecimenAction} className="button secondary" onClick={() => setSpecimenAction(null)}>Cancel</button>
+        <button type="button" className="button destructive" onClick={confirmSpecimenAction}>
+          {specimenAction.action === "reset" ? "Reset specimen" : "Remove specimen"}
+        </button>
+      </footer>
+    </Modal>}
     {modal === "settings" && <Modal title="Settings" close={close} size="small-modal">
       <div className="modal-scroll form-stack">
         <Field label="Report reading size"><select value={readingSize} onChange={event => changeReadingSize(event.target.value)}>
@@ -391,11 +526,12 @@ export function App() {
       </div>
       <footer className="modal-footer"><button type="button" className="button secondary" onClick={close}>Done</button></footer>
     </Modal>}
-    {target && targetSpecimen && draft && <TemplateDialog specimen={targetSpecimen} section={target.section}
+    {target && draft && <TemplateDialog specimen={targetSpecimen} specimens={draft.specimens} section={target.section}
       current={sectionText(draft, target.specimenId, target.section)} onClose={() => setTarget(null)}
       contributions={sectionContributions(draft, target.specimenId, target.section)}
       onCommit={command => {
         const next = commitTemplate(draft, target.specimenId, target.section, command);
+        setRemoval(null);
         setDraft(next);
         setDirty(true);
         setTarget(null);

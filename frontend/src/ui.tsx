@@ -1,7 +1,7 @@
-import { cloneElement, useEffect, useId, useRef, type ReactElement, type ReactNode } from "react";
+import { cloneElement, useEffect, useId, useRef, type ReactElement, type ReactNode, type RefObject } from "react";
 
 type IconName = "plus" | "minus" | "close" | "file" | "user" | "specimen" | "template" | "eye" |
-  "chevron" | "check" | "info" | "arrow";
+  "chevron" | "check" | "info" | "arrow" | "more";
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, ReactNode> = {
@@ -17,13 +17,15 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     check: <path d="m5 12 4 4L19 6"/>,
     info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></>,
     arrow: <path d="M4 12h15m-6-6 6 6-6 6"/>,
+    more: <path d="M5 12h.01M12 12h.01M19 12h.01" strokeWidth="3" />,
   };
   return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none"
     stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
 }
 
-export function Modal({ title, subtitle, close, size = "", children }: {
+export function Modal({ title, subtitle, close, size = "", children, initialFocus }: {
   title: string; subtitle?: string; close: () => void; size?: string; children: ReactNode;
+  initialFocus?: RefObject<HTMLElement | null>;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -32,11 +34,12 @@ export function Modal({ title, subtitle, close, size = "", children }: {
     const dialog = ref.current;
     const previous = document.activeElement;
     dialog?.showModal();
+    initialFocus?.current?.focus();
     return () => {
       dialog?.close();
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
-  }, []);
+  }, [initialFocus]);
   return (
     <dialog ref={ref} className={`modal ${size}`} aria-labelledby={titleId}
       aria-describedby={subtitle ? subtitleId : undefined}

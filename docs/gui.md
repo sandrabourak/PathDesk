@@ -25,14 +25,16 @@ In the original workspace, Python is available at `.\.local-python\tools\python.
 In one PowerShell terminal at the project root, start the backend.
 
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn pathodesk.api:app --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe -m uvicorn pathodesk.api:app --host 127.0.0.1 --port 8000 --reload --reload-dir pathodesk
 ```
 
 If you're using the workspace-local runtime, run this backend command instead.
 
 ```powershell
-.\.local-python\tools\python.exe -m uvicorn pathodesk.api:app --host 127.0.0.1 --port 8000
+.\.local-python\tools\python.exe -m uvicorn pathodesk.api:app --host 127.0.0.1 --port 8000 --reload --reload-dir pathodesk
 ```
+
+If an older backend is already running on port 8000, stop it before starting this command. Development reload keeps the running API schema current after changes to Python source.
 
 In a second terminal at the project root, start the frontend.
 
@@ -52,11 +54,34 @@ Choose **New report** or **Open synthetic example**. For a gastric template on a
 2. Reopen the same section for the same specimen. The most recently confirmed applicable template opens with its saved values. Change a value, remove the measurement, and click **Update template**. Only the previous contribution is replaced. To discard trial changes, close the dialog or click **Cancel**.
 3. If you edited the preview and then change the form, choose **Regenerate text** to use the current selections or **Keep edited preview** to retain your wording. Review the preview again before confirming.
 4. Manually rewrite or delete the inserted text in the report editor. Reopen the template and click **Update template**. Review the current and proposed text. Select the exact text to replace or place the cursor for an insertion, then confirm. Cancel to leave the report and saved form as they were.
-5. In **Clinical information**, insert from specimen A and then append from specimen B. Reopen from A and confirm that updating its form leaves B's contribution in the shared field. Try entering a custom specimen name and then reselecting the original catalog name. The report text stays editable and the saved forms become accessible again when applicable.
+5. In **Clinical information**, insert from specimen A and append from specimen B. The template picker distinguishes shared forms by their original specimen context. Select A’s saved form while viewing B and update it. B’s contribution stays in the shared field.
+
+## Manage specimens
+
+The **Specimens** card shows each specimen’s current name and identifier. Use the three-dot button on a row to reset or remove that specimen. Both actions ask for confirmation. Reset keeps its identification and clears its specimen-specific findings and saved template forms. Removal keeps the remaining identifiers and selects the nearest specimen when needed. If the list becomes empty, use **Add specimen** to continue. Shared clinical information and comments remain editable throughout, including text already inserted into those sections. Undo restores the latest removed specimen and its template state until the next draft edit.
+
+The specimen name commits when you choose a suggestion, press Enter, or leave the field. Escape discards an unfinished edit. Case and whitespace corrections and reconfirming the same catalog entry preserve the association. Changes to the specimen identifier, collection date, or preservation leave findings and saved template forms in place. If you change clinical identity or clear a confirmed association on a specimen with findings or saved forms, confirm that you want to retain them for review. Cancel restores the prior name and association. Use Remove specimen and Add specimen when a different submitted specimen is replacing the original.
+
+Use **Acknowledge review** on the affected specimen once you have reviewed its retained findings. An incompatible saved template remains available for read-only inspection. The template dialog shows its original specimen context. It checks specimen applicability separately from the installed template version and the location of previously inserted text. You can continue to edit the report field manually. Shared templates keep their historical context after a change or removal and can reopen when that exact definition still supports the original context.
+
+Reset clears the selected specimen’s optional sections and associated review indication along with its findings and specimen-owned forms. Removal undo restores the previous selection, specimen positions, findings, review indication and saved forms. Removing an optional section confirms when it contains text or a saved form and clears only that section’s content and forms.
+
+## Preview and print a report
+
+**Case information** includes optional Requesting physician and Date received fields. The receipt date starts blank and is separate from the specimen collection date. **Fixative / preservation** accepts a suggestion or custom text for each specimen. Add Immunohistochemistry, Special stains or Molecular studies below Microscopic description. Open optional editors remain open when you return to that specimen during the draft session.
+
+Enter an optional **Requesting service** in **Case information**. The field accepts suggestions or custom text and belongs to the case. **Preview report** shows the formal A4 document with the fictional hospital letterhead. **Print / Save PDF** uses the browser print dialog. Chromium printing generates A4 pages with repeated patient identifiers and page numbers. Turn off the browser’s own headers and footers if the print dialog adds them.
+
+The on-screen sheet retains its document width and scrolls horizontally on narrow screens. Long content flows continuously in the preview and is paginated by the browser for print. Clinical information appears once before the first specimen’s descriptions, or by itself if the draft has no specimens. Comment appears once after the specimen blocks. Both are labelled case-wide.
+
+The editor submits a clinical snapshot and uses the validated response for the A4 preview and print copy. Printing becomes available once the current snapshot passes validation. Failed or superseded requests leave no printable report. Validation leaves the working draft and its specimen review indications intact. The A4 document shows the designated primary patient identifier. The plain-text renderer lists all identifiers.
+
+All prototype outputs are unsigned drafts. Imported signature and timestamp pairs can be displayed as unverified records. Editing the draft, validating a preview or acknowledging review has no authorization effect.
 
 ## Report reading size
 
-Open **Settings** in the main navigation to choose Compact (14 px), Comfortable (16 px, default), Large (19 px) or Extra large (22 px). This changes the on-screen report editor and preview immediately. The browser remembers the selected preset for this application origin. Printed preview text keeps its original typography, and the report data and generated text are independent of this preference. Drag the bottom-right handle of any report text area to change its height.
+
+Open **Settings** in the main navigation to choose Compact (14 px), Comfortable (16 px, default), Large (19 px) or Extra large (22 px). This changes the on-screen editor immediately. The browser remembers the selected preset for this application origin. The A4 document preview and printed output use fixed 11 pt body typography. Drag the bottom-right handle of any report text area to change its height.
 
 The interface serves the original variable Atkinson Hyperlegible Next font, packaged as WOFF2 from the official full font. Locally bundled Noto Sans Greek subsets cover Greek characters outside Atkinson's character set. Both SIL Open Font Licenses are in `frontend/public/fonts/`. [Atkinson source](https://github.com/googlefonts/atkinson-hyperlegible-next) · [Noto Sans source](https://github.com/notofonts/latin-greek-cyrillic)
 
@@ -86,8 +111,10 @@ If Edge is unavailable and Chrome is installed, set `$env:PATHODESK_BROWSER = 'c
 
 - `frontend/src/` contains the workspace, shared fields and native modal wrapper, the template dialog, and CSS design tokens. `frontend/tests/` contains the browser workflows. Vite serves React locally and forwards same-origin `/api` requests to FastAPI on loopback.
 - `pathodesk/api.py` loads the JSON definitions and delegates to the existing Python models and renderers. React displays conditional controls from the definition. Python checks the applicability, conditions, and values again and produces all generated clinical text. The API accepts decimal strings for decimal and range fields to preserve trailing zeros.
-- Draft creation validates identifier fields and assigns internal IDs. The editor tolerates incomplete input until complete report validation or preview. First and last names combine into the model's `full_name` field. The sex control records the model's administrative gender value. The preview requires a patient name, reporting pathologist, and specimen names. Older reports with a specimen type and anatomical source pair also remain valid.
-- The draft stores confirmed forms and their report contributions together. Forms are keyed by specimen ID, section and template ID, including forms that contribute to case-wide Clinical information. Closing a dialog discards unconfirmed changes. Reloading the page or replacing the draft clears the in-memory session state.
+- Draft creation validates identifier fields and allocates patient, case, specimen and report UUIDs. The report UUID remains internal and stays fixed when the draft changes. Report snapshots carry the report UUID as `id`.
+- First name and Last name map directly to `patient.given_names` and `patient.family_name`. The editor allows both fields to be blank while drafting. Validation and preview still require at least one populated name component, a reporting pathologist and specimen identification. Legacy combined-name payloads require an explicit conversion by the caller to the verified name components and an assigned report UUID. The application rejects ambiguous legacy names and never splits them.
+- The sex dropdown sends `female`, `male`, `other`, `unknown`, or null for Select. Optional clinical text is sent as null for blank content. Nonblank text retains its spacing and line breaks.
+- The draft stores confirmed forms and their report contributions together. Each contribution has an internal UUID, a template ID and version, an owner, and an original specimen context. Report-owned forms survive specimen reset or removal. Closing a dialog discards unconfirmed changes. Reloading the page or replacing the draft clears the in-memory session state.
 - The editor tracks character ranges for known contributions. Edits clearly outside a range preserve its association. A deletion or ambiguous edit requires a new, explicit placement before any update. Undo can restore text while ownership still requires confirmation. Contributions from separate templates may contain overlapping clinical observations.
 
 ## API endpoints
@@ -97,24 +124,29 @@ If Edge is unavailable and Chrome is installed, set `$env:PATHODESK_BROWSER = 'c
 | `GET /api/specimen-names` | List deduplicated specimen names from template applicability metadata. |
 | `GET /api/templates` | List template summaries. Filter by report section and the confirmed catalog name using `template_specimen_name`. Legacy clients can still filter using the specimen type and anatomical source pair. |
 | `GET /api/templates/{id}` | Retrieve the full JSON-backed template definition. |
-| `POST /api/templates/{id}/validate` | Validate specimen context and selections in the requested output mode. |
-| `POST /api/templates/{id}/generate` | Return deterministic narrative or synoptic text. |
-| `POST /api/reports/drafts` | Validate the three starting identifiers and allocate internal IDs. |
+| `POST /api/templates/{id}/validate` | Validate the required template version, report section, specimen context and selected values. |
+| `POST /api/templates/{id}/generate` | Apply the same checks and return deterministic narrative or synoptic text. A stale version receives HTTP 409. |
+| `POST /api/reports/drafts` | Validate the three starting identifiers and allocate internal IDs, including `report_id`. |
+| `POST /api/reports/drafts/validate` | Validate and return a working draft, including contribution UUIDs, versions, content ownership and original specimen context. Allows incomplete clinical data and has no storage side effects. |
 | `GET /api/reports/example` | Return the existing synthetic example report. |
-| `POST /api/reports/validate` | Validate a complete report snapshot. |
+| `POST /api/reports/validate` | Validate a complete report snapshot and return `{ "valid": true, "report": … }` with the canonical clinical report. |
 | `POST /api/reports/preview` | Validate a complete snapshot and return the Python plain-text report. |
 
 Interactive API documentation is available at `http://127.0.0.1:8000/docs` while the backend runs.
 
+Template requests accept a confirmed catalog name or a complete legacy type and anatomical source pair. When both mechanisms are supplied, the legacy values must match the named entry exactly. Authors must increment the template version whenever its definition changes.
+
 ## Prototype limits
 
-The graphical workspace supports one active case and one patient identifier per draft. Patient management, permanent saving, authentication, meaningful signatures, finalization, and graphical template administration are future work. The educational templates have no clinical validation.
+The graphical workspace supports one active case per draft. It edits the designated primary patient identifier and retains all identifiers in the draft and validated report. Patient management, permanent saving, authentication, verified authorization, and graphical template administration are future work. The educational templates have no clinical validation.
+
+The prototype selects the first identifier in its fictional hospital namespace when present and falls back to the first recorded identifier. The namespace and fictional letterhead are demonstration defaults. The intended independent laboratory can receive referrals from multiple organizations, and patient management will define the display policy for their identifiers.
 
 ## Specimen names and template lookup
 
 Open the synthetic example or create a synthetic report. In **Specimen name**, type a fragment such as `gastric bi` or a typo such as `gastrc biposy`. Select **Gastric biopsy** with the mouse or use Arrow Down and Enter. Then open the template icon beside **Gross description** or **Microscopic description**. The first offers the reusable general mucosal gross template. The second offers both gastric and general mucosal microscopy.
 
-Type a custom specimen name and leave the field to retain it. Typing clears the previous template association and preserves report content. A custom name is valid for manual writing and report preview. Opening a template popup for it explains that no template is associated. Use only a catalog selection to associate templates. The [complete local mapping](../references/specimen-name-catalog.md) lists the available names and corresponding template IDs.
+Commit a custom specimen name by leaving the field or pressing Enter. A meaningful change clears the previous catalog association and retains report content, with confirmation where required. Custom names are valid for manual writing and report preview. Use a catalog selection to associate templates. The [complete local mapping](../references/specimen-name-catalog.md) lists the available names and corresponding template IDs.
 
 ## G085 template catalog
 

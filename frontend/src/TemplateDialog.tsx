@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "./api";
 import {
-  caseSections, sectionNames, type ChoiceInput, type Section, type Specimen, type TemplateCommit,
+  matchesTemplateContext, sectionNames, type ChoiceInput, type Section, type Specimen, type SpecimenName, type TemplateCommit,
   type TemplateContribution, type TemplateForm, type TemplateInput, type TemplateMode,
 } from "./report";
 import type { TextRange } from "./templateText";
@@ -16,7 +16,7 @@ export type TemplateSummary = {
   version: string;
   clinical_review_status: string;
   default_mode: TemplateMode;
-  applicability: { specimen_types: string[]; anatomical_sources: string[] };
+  applicability: { specimen_types: string[]; anatomical_sources: string[]; specimen_names: SpecimenName[] };
 };
 type Element = {
   id: string;
@@ -34,6 +34,25 @@ type Element = {
   maximum: string | null;
 };
 type Template = TemplateSummary & { elements: Element[] };
+type TemplateChoice = { key: string; templateId: string; label: string; saved?: TemplateContribution };
+
+function templateChoices(summaries: TemplateSummary[], contributions: TemplateContribution[], specimen?: Specimen): TemplateChoice[] {
+  const savedChoices = new Set<string>();
+  const choices = summaries.map(summary => {
+    const saved = contributions.find(item => item.context.specimenId === specimen?.id && item.templateId === summary.id);
+    if (saved) savedChoices.add(saved.id);
+    const label = saved && saved.context.catalogName !== specimen?.template_specimen_name
+      ? `${summary.label} (saved for ${saved.context.catalogName})` : summary.label;
+    return { key: summary.id, templateId: summary.id, label, saved };
+  });
+  for (const saved of contributions) {
+    if (savedChoices.has(saved.id)) continue;
+    const label = summaries.find(item => item.id === saved.templateId)?.label ?? saved.templateId;
+    choices.push({ key: saved.id, templateId: saved.templateId, saved,
+      label: `${label} (saved for Specimen ${saved.context.specimenIdentifier || "(unlabelled)"}, ${saved.context.catalogName})` });
+  }
+  return choices;
+}
 
 function serialized(element: Element, value: TemplateInput | undefined): Selection | undefined {
   if (value === undefined) return undefined;
@@ -112,12 +131,12 @@ function ElementInput({ element, value, update }: {
       onChange={event => update(event.target.value)} />}</Field>;
 }
 
-export function TemplateDialog({ specimen, section, current, contributions, onClose, onCommit }: {
-  specimen: Specimen; section: Section; current: string; contributions: TemplateContribution[];
+export function TemplateDialog({ specimen, specimens, section, current, contributions, onClose, onCommit }: {
+  specimen?: Specimen; specimens: Specimen[]; section: Section; current: string; contributions: TemplateContribution[];
   onClose: () => void; onCommit: (commit: TemplateCommit) => void;
 }) {
-  const [summaries, setSummaries] = useState<TemplateSummary[] | null>(null);
-  const [templateId, setTemplateId] = useState("");
+  const [choices, setChoices] = useState<TemplateChoice[] | null>(null);
+  const [choice, setChoice] = useState<TemplateChoice | null>(null);
   const [template, setTemplate] = useState<Template | null>(null);
   const [loadError, setLoadError] = useState("");
   const [optional, setOptional] = useState<string[]>([]);
@@ -132,18 +151,22 @@ export function TemplateDialog({ specimen, section, current, contributions, onCl
   const cancelInsertion = useRef<HTMLButtonElement>(null);
   const insertButton = useRef<HTMLButtonElement>(null);
   const hadPendingInsert = useRef(false);
-  const confirmedName = specimen.template_specimen_name;
-  const saved = contributions.find(item => item.specimenId === specimen.id && item.templateId === templateId);
+  const confirmedName = specimen?.template_specimen_name;
+  const saved = choice?.saved;
+  const context = saved?.context ?? (specimen && confirmedName ? {
+    specimenId: specimen.id, specimenIdentifier: specimen.identifier, catalogName: confirmedName,
+    specimenType: specimen.specimen_type, anatomicalSource: specimen.anatomical_source,
+  } : null);
   const otherContent = contributions.some(item => item !== saved && item.location.kind !== "deleted");
+  const incompatible = saved?.owner.scope === "specimen" && !matchesTemplateContext(specimen, saved.context);
+  const originalSpecimen = saved && specimens.find(item => item.id === saved.context.specimenId);
+  const sharedContextChanged = saved?.owner.scope === "report" && !matchesTemplateContext(originalSpecimen, saved.context);
 
-  function activate(summary: TemplateSummary) {
-    const previous = contributions.find(item => item.specimenId === specimen.id && item.templateId === summary.id);
-    setTemplateId(summary.id);
-    setOptional(previous?.optional ?? []);
-    setInputs(previous?.inputs ?? {});
-    setMode(previous?.mode ?? summary.default_mode);
-    setManualText(previous && previous.insertedText !== previous.generatedText ? previous.insertedText : null);
-    setManualBasis(previous ? "restoring" : null);
+  function activate(next: TemplateChoice | null) {
+    if (next === choice) return;
+    setChoice(next);
+    setTemplate(null);
+    setResult(null);
     setLoadError("");
     setCommitError("");
   }
@@ -155,35 +178,64 @@ export function TemplateDialog({ specimen, section, current, contributions, onCl
   }, [pendingInsert]);
 
   useEffect(() => {
-    if (!confirmedName) return;
     const controller = new AbortController();
-    const query = new URLSearchParams({ section, template_specimen_name: confirmedName });
-    api<TemplateSummary[]>(`/templates?${query}`, { signal: controller.signal }).then(items => {
+    function show(items: TemplateSummary[]) {
       if (controller.signal.aborted) return;
-      setSummaries(items);
-      const recent = [...contributions].reverse().find(item => item.specimenId === specimen.id
-        && items.some(summary => summary.id === item.templateId));
-      const selected = items.find(item => item.id === recent?.templateId) ?? items[0];
-      if (selected) activate(selected);
-    }).catch(error => { if (!controller.signal.aborted) setLoadError(errorMessage(error)); });
+      const options = templateChoices(items, contributions, specimen);
+      setChoices(options);
+      const currentSaved = [...contributions].reverse().filter(item => item.context.specimenId === specimen?.id);
+      const recent = currentSaved.find(item => items.some(summary => summary.id === item.templateId)) ?? currentSaved[0];
+      activate((recent && options.find(item => item.saved?.id === recent.id)) ?? options[0] ?? null);
+    }
+    if (!confirmedName) show([]);
+    else {
+      const query = new URLSearchParams({ section, template_specimen_name: confirmedName });
+      api<TemplateSummary[]>(`/templates?${query}`, { signal: controller.signal }).then(show).catch(error => {
+        if (controller.signal.aborted) return;
+        show([]);
+        setLoadError(errorMessage(error));
+      });
+    }
     return () => controller.abort();
   }, [section, confirmedName]);
 
   useEffect(() => {
-    if (!templateId) return;
+    if (!choice) return;
     const controller = new AbortController();
-    api<Template>(`/templates/${templateId}`, { signal: controller.signal }).then(definition => {
+    const original = choice.saved;
+    const unavailable = original && `The original template version (${original.templateVersion}) is unavailable. Its original applicability cannot be verified. The saved form and report text are preserved.`;
+    api<Template>(`/templates/${choice.templateId}`, { signal: controller.signal }).then(definition => {
       if (controller.signal.aborted) return;
+      if (definition.id !== choice.templateId) {
+        setLoadError(unavailable || "The selected template is unavailable.");
+        return;
+      }
+      if (original && original.templateVersion !== definition.version) {
+        setLoadError(`The original template version (${original.templateVersion}) differs from the installed version (${definition.version}). Applicability to the original context is unverified. The saved form and report text are preserved.`);
+        return;
+      }
+      if (original && (definition.section !== section || !definition.applicability.specimen_names.some(entry =>
+        entry.name === original.context.catalogName && entry.specimen_type === original.context.specimenType &&
+        entry.anatomical_source === original.context.anatomicalSource))) {
+        setLoadError("The original specimen applicability could not be verified against this template definition.");
+        return;
+      }
+      setOptional(original?.optional ?? []);
+      setInputs(original?.inputs ?? {});
+      setMode(original?.mode ?? definition.default_mode);
+      setManualText(original && original.insertedText !== original.generatedText ? original.insertedText : null);
+      setManualBasis(original ? "restoring" : null);
       setTemplate(definition);
-    }).catch(error => { if (!controller.signal.aborted) setLoadError(errorMessage(error)); });
+    }).catch(error => { if (!controller.signal.aborted) setLoadError(unavailable || errorMessage(error)); });
     return () => controller.abort();
-  }, [templateId]);
+  }, [choice]);
 
-  const readyTemplate = template?.id === templateId ? template : null;
+  const readyTemplate = incompatible ? null : template;
   const { active, values } = activeElements(readyTemplate, optional, inputs);
-  const payload = JSON.stringify({ template_specimen_name: confirmedName, section, selections: values, mode });
-  const requestId = readyTemplate?.id;
-  const requestKey = `${requestId}:${payload}`;
+  const payload = JSON.stringify({ template_specimen_name: context?.catalogName, template_version: readyTemplate?.version,
+    section, selections: values, mode });
+  const requestId = context ? readyTemplate?.id : null;
+  const requestKey = `${choice?.key}:${payload}`;
   useEffect(() => {
     if (!requestId) return;
     const controller = new AbortController();
@@ -207,8 +259,9 @@ export function TemplateDialog({ specimen, section, current, contributions, onCl
   }, [readyTemplate, manualBasis, requestKey]);
 
   function apply(form: TemplateForm, placement: TemplateCommit["placement"], expectedText = current) {
+    if (!context) return;
     try {
-      onCommit({ form, placement, expectedText });
+      onCommit({ form, placement, expectedText, context, contributionId: saved?.id });
     } catch (error) {
       setCommitError(errorMessage(error));
     }
@@ -217,7 +270,8 @@ export function TemplateDialog({ specimen, section, current, contributions, onCl
   function confirm() {
     if (!readyTemplate || currentResult?.text === undefined || staleManual) return;
     const form: TemplateForm = {
-      templateId, mode, generatedText: currentResult.text, insertedText: preview.trim(),
+      templateId: readyTemplate.id, templateVersion: readyTemplate.version,
+      mode, generatedText: currentResult.text, insertedText: preview.trim(),
       optional, inputs,
     };
     setCommitError("");
@@ -238,44 +292,60 @@ export function TemplateDialog({ specimen, section, current, contributions, onCl
     return groups;
   }, Object.create(null));
 
-  return <Modal title="Reporting templates"
-    subtitle={section in caseSections
-      ? `Case section · ${sectionNames[section]} · Template context: specimen ${specimen.identifier}`
-      : `Specimen ${specimen.identifier} · ${sectionNames[section]}`} close={onClose} size="template-modal">
+  const subtitle = specimen
+    ? [specimen.specimen_name.trim(), `Specimen ${specimen.identifier || "(unlabelled)"}`].filter(Boolean).join(", ")
+    : undefined;
+  return <Modal title={`${sectionNames[section]} template`}
+    subtitle={subtitle} close={onClose} size="template-modal">
     <div className="modal-scroll template-content" inert={pendingInsert !== null} hidden={pendingInsert?.kind === "review"}>
       <ErrorText message={loadError} />
-      {!confirmedName ? <p className="empty-note">No template is associated with this specimen name. You can write the section manually or select a name from the specimen suggestions.</p>
-        : summaries === null && !loadError ? <p role="status">Loading applicable templates…</p>
-        : summaries?.length === 0 ? <p className="empty-note">No templates match this specimen and report section. You can write the section manually.</p>
-        : summaries && summaries.length > 0 && <>
+      {incompatible && <ErrorText message="This saved template was completed for a different specimen context. Review the retained findings in the report editor. Regeneration and template updates are unavailable." />}
+      {!confirmedName && specimen && <p className="empty-note">No template is associated with this specimen name. You can write the section manually or select a name from the specimen suggestions.</p>}
+      {confirmedName && choices === null && !loadError && <p role="status">Loading applicable templates…</p>}
+      {confirmedName && choices?.length === 0 && !loadError && <p className="empty-note">No templates match this specimen and report section. You can write the section manually.</p>}
+      {!!choices?.length && <>
           <div className="template-columns">
             <aside className="template-elements">
-              <Field label="Applicable template"><select value={templateId} onChange={event => {
-                const selected = summaries.find(item => item.id === event.target.value);
+              <Field label="Applicable template"><select value={choice?.key ?? ""} onChange={event => {
+                const selected = choices.find(item => item.key === event.target.value);
                 if (selected) activate(selected);
               }}>
-                {summaries.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+                {choices.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
               </select></Field>
               {readyTemplate && <p className="selected-template-name" aria-hidden="true">{readyTemplate.label}</p>}
               {readyTemplate && <p className="fine-print">{readyTemplate.clinical_review_status}</p>}
+              {saved &&
+                <p className="fine-print">Original template context: Specimen {saved.context.specimenIdentifier || "(unlabelled)"}, {saved.context.catalogName}.</p>}
+              {sharedContextChanged && <p className="fine-print">
+                {originalSpecimen ? "The original specimen context has changed." : "The original specimen was removed."}
+                {" Review the retained shared text in its original context."}
+              </p>}
+              {saved && (incompatible || loadError) && <details>
+                <summary>View saved template response</summary>
+                <Field label="Saved form values"><textarea readOnly rows={5}
+                  value={JSON.stringify({ optional: saved.optional, inputs: saved.inputs, mode: saved.mode }, null, 2)} /></Field>
+                <Field label="Previously inserted text"><textarea readOnly rows={3} value={saved.insertedText} /></Field>
+              </details>}
               <h3>Available elements</h3>
-              {Object.entries(availableGroups).map(([group, items]) => <section key={group} className="element-group">
-                <h4>{group}</h4>
-                {items.map(({ element, included }) => (
-                  <div key={element.id} className={`element-option ${included ? "included" : ""}`}>
-                    <span>{element.label}{element.required && <small>Required</small>}</span>
-                    {element.required ? <Icon name="check" size={16} /> : <button type="button" className="icon-button"
-                      aria-label={`${included ? "Remove" : "Add"} ${element.label}`}
-                      title={`${included ? "Remove" : "Add"} ${element.label}`}
-                      onClick={() => {
-                        setOptional(previous => included ? previous.filter(id => id !== element.id) : [...previous, element.id]);
-                        if (included) setInputs(previous => {
-                          const next = { ...previous }; delete next[element.id]; return next;
-                        });
-                      }}><Icon name={included ? "minus" : "plus"} size={16} /></button>}
-                  </div>
-                ))}
-              </section>)}
+              <div className="available-elements-list">
+                {Object.entries(availableGroups).map(([group, items]) => <section key={group} className="element-group">
+                  <h4>{group}</h4>
+                  {items.map(({ element, included }) => (
+                    <div key={element.id} className={`element-option ${included ? "included" : ""}`}>
+                      <span>{element.label}{element.required && <small>Required</small>}</span>
+                      {element.required ? <Icon name="check" size={16} /> : <button type="button" className="icon-button"
+                        aria-label={`${included ? "Remove" : "Add"} ${element.label}`}
+                        title={`${included ? "Remove" : "Add"} ${element.label}`}
+                        onClick={() => {
+                          setOptional(previous => included ? previous.filter(id => id !== element.id) : [...previous, element.id]);
+                          if (included) setInputs(previous => {
+                            const next = { ...previous }; delete next[element.id]; return next;
+                          });
+                        }}><Icon name={included ? "minus" : "plus"} size={16} /></button>}
+                    </div>
+                  ))}
+                </section>)}
+              </div>
             </aside>
             <section className="selected-elements" aria-label="Selected reporting elements">
               <h3>Selected elements</h3>

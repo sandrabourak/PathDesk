@@ -1,0 +1,74 @@
+.report-preview-modal { width: min(96vw, 880px); }
+.report-preview-modal > :is(.modal-header, .modal-footer) { flex-shrink: 0; }
+.report-preview-modal > .document-viewport { background: var(--canvas); flex-shrink: 1; overflow: auto; }
+.report-print { display: none; }
+
+.report-preview {
+  display: flex;
+  flex-direction: column;
+  width: 210mm;
+  min-height: 297mm;
+  margin-inline: auto;
+  padding: 18mm;
+  background: #fff;
+  color: #000;
+  font: 400 11pt/1.35 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.report-preview :is(h1, h2, h3) { color: inherit; margin: 0; font-weight: 700; }
+.report-preview h1 { font-size: 18pt; margin-top: 5mm; }
+.report-preview :is(h2, h3) { font-size: 12pt; }
+.document-letterhead, .document-information {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7mm;
+}
+.document-letterhead { border-bottom: .35pt solid #000; padding-bottom: 4mm; }
+.document-letterhead strong { font-size: 14pt; }
+.document-letterhead address { font-style: normal; }
+.document-draft { margin-top: 1mm; font-weight: 600; }
+.document-information { margin-top: 5mm; }
+.report-preview dl { margin: 0; }
+.report-preview dl > div { display: grid; grid-template-columns: minmax(0, 44%) minmax(0, 1fr); gap: 2mm; }
+.report-preview dt { font-weight: 600; }
+.report-preview dd { margin: 0; }
+.document-specimen, .document-authorization {
+  margin-top: 5mm;
+  padding-top: 3mm;
+  border-top: .35pt solid #000;
+}
+.document-specimen header p, .document-authorization dl { margin-top: 1mm; }
+.document-section { margin-top: 3mm; }
+.document-clinical-text { margin-top: 1mm; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.document-authorization dl { max-width: 105mm; }
+.document-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 4mm;
+  margin-top: auto;
+  padding-top: 6mm;
+  font-size: 9pt;
+}
+
+@page pathology {
+  size: A4 portrait;
+  margin: 18mm;
+  @bottom-left { font: 400 9pt "Atkinson Hyperlegible Next", sans-serif; vertical-align: middle; }
+  @bottom-right {
+    content: "Page " counter(page) " of " counter(pages);
+    font: 400 9pt "Atkinson Hyperlegible Next", sans-serif;
+    vertical-align: middle;
+  }
+}
+
+@media print {
+  body > #root { display: none; }
+  body:has(> .report-print) { background: white; }
+  .report-print { display: block; }
+  .report-print .report-preview { page: pathology; display: block; width: auto; min-height: 0; margin: 0; padding: 0; }
+  .document-letterhead, .document-information, .document-specimen header, .document-authorization {
+    break-inside: avoid;
+  }
+  .report-preview :is(h1, h2, h3), .document-specimen header { break-after: avoid; }
+  .document-clinical-text { orphans: 2; widows: 2; }
+}

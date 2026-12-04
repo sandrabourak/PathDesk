@@ -5,12 +5,18 @@ export const caseSections = {
 export const specimenSections = {
   gross_description: "Gross description",
   microscopic_description: "Microscopic description",
+  immunohistochemistry: "Immunohistochemistry",
+  special_stains: "Special stains",
+  molecular_studies: "Molecular studies",
   diagnosis: "Diagnosis",
 } as const;
 
 export type CaseSection = keyof typeof caseSections;
 export type SpecimenSection = keyof typeof specimenSections;
+export const optionalFindings = ["immunohistochemistry", "special_stains", "molecular_studies"] as const;
+export type OptionalFinding = typeof optionalFindings[number];
 export type Section = CaseSection | SpecimenSection;
+export type TemplateSection = Exclude<Section, "special_stains" | "molecular_studies">;
 export const sectionNames = { ...caseSections, ...specimenSections };
 
 export type TemplateMode = "narrative" | "synoptic";
@@ -18,24 +24,57 @@ export type ChoiceInput = { choices: (string | null)[]; other: string };
 export type TemplateInput = string | string[] | ChoiceInput;
 export type TemplateForm = {
   templateId: string;
+  templateVersion: string;
   optional: string[];
   inputs: Record<string, TemplateInput>;
   mode: TemplateMode;
   generatedText: string;
   insertedText: string;
 };
-export type TemplateContribution = TemplateForm & {
+export type TemplateOwner = { scope: "report" } | { scope: "specimen"; specimenId: string };
+export type TemplateContext = {
   specimenId: string;
-  section: Section;
+  specimenIdentifier: string;
+  catalogName: string;
+  specimenType: string | null;
+  anatomicalSource: string | null;
+};
+export type TemplateContribution = TemplateForm & {
+  id: string;
+  reportId: string;
+  section: TemplateSection;
+  owner: TemplateOwner;
+  context: TemplateContext;
   location: ContributionLocation;
 };
 export type TemplateCommit = {
   form: TemplateForm;
+  contributionId?: string;
+  context: TemplateContext;
   expectedText: string;
   placement: "append" | "replace" | "update" | TextRange;
 };
 
-type Identifier = { system: string; value: string };
+export type Identifier = { system: string; value: string };
+const hospitalIdentifierSystem = "https://pathodesk.example/mrn";
+
+function primaryIdentifierIndex(identifiers: Identifier[]): number {
+  const preferred = identifiers.findIndex(item => item.system === hospitalIdentifierSystem);
+  return preferred >= 0 ? preferred : 0;
+}
+
+export function primaryPatientIdentifier(draft: { identifiers: Identifier[] }): Identifier | undefined {
+  return draft.identifiers[primaryIdentifierIndex(draft.identifiers)];
+}
+
+export function updatePrimaryPatientIdentifier(draft: Draft, value: string): Draft {
+  const identifiers = [...draft.identifiers];
+  const index = primaryIdentifierIndex(identifiers);
+  identifiers[index] = { system: identifiers[index]?.system ?? hospitalIdentifierSystem, value };
+  return { ...draft, identifiers };
+}
+export const administrativeSexLabels = { female: "Female", male: "Male", other: "Other", unknown: "Unknown" } as const;
+export type AdministrativeSex = keyof typeof administrativeSexLabels;
 export type SpecimenName = { name: string; specimen_type: string | null; anatomical_source: string | null };
 export type Specimen = {
   id: string;
@@ -45,24 +84,59 @@ export type Specimen = {
   template_specimen_name: string | null;
   specimen_type: string | null;
   anatomical_source: string | null;
+  fixative_preservation?: string | null;
+  expandedFindings?: OptionalFinding[];
+  findingsReviewRequired?: boolean;
   sections: Record<SpecimenSection, string>;
 };
+
+export type SpecimenIdentity = Pick<Specimen, "specimen_name" | "template_specimen_name" | "specimen_type" | "anatomical_source">;
+
+export function normalizedSpecimenName(name: string): string {
+  return name.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+export function specimenIdentityChanged(previous: SpecimenIdentity, next: SpecimenIdentity): boolean {
+  if (previous.template_specimen_name !== next.template_specimen_name ||
+      previous.specimen_type !== next.specimen_type || previous.anatomical_source !== next.anatomical_source) return true;
+  return !next.template_specimen_name &&
+    normalizedSpecimenName(previous.specimen_name) !== normalizedSpecimenName(next.specimen_name);
+}
+
+export function matchesTemplateContext(specimen: Specimen | undefined, context: TemplateContext): boolean {
+  return specimen?.id === context.specimenId && specimen.template_specimen_name === context.catalogName
+    && specimen.specimen_type === context.specimenType && specimen.anatomical_source === context.anatomicalSource;
+}
+
+export function hasSpecimenFindings(draft: Draft, specimen: Specimen): boolean {
+  return Object.values(specimen.sections).some(text => Boolean(text.trim())) ||
+    draft.templateContributions.some(item => item.owner.scope === "specimen" && item.owner.specimenId === specimen.id);
+}
 export type Draft = {
+  reportId: string;
   patientId: string;
-  identifier: Identifier;
-  firstName: string;
-  lastName: string;
+  identifiers: Identifier[];
+  givenNames: string;
+  familyName: string;
   birthDate: string;
-  sex: string;
+  sex: AdministrativeSex | null;
   caseId: string;
   accession: string;
+  requestingService?: string;
+  requestingPhysician?: string;
+  dateReceived?: string;
   specimens: Specimen[];
   sections: Record<CaseSection, string>;
   templateContributions: TemplateContribution[];
   pathologist: string;
+  pathologistTitle?: string | null;
+  reportDate?: string | null;
+  signature?: string | null;
+  finalizedAt?: string | null;
   example: boolean;
 };
 export type NewDraft = {
+  report_id: string;
   patient_id: string;
   patient_identifier: Identifier;
   case_id: string;
@@ -75,14 +149,28 @@ export function blankSpecimen(id: string, identifier: string): Specimen {
   return {
     id, identifier, collection_date: "", specimen_name: "", template_specimen_name: null,
     specimen_type: null, anatomical_source: null,
-    sections: { gross_description: "", microscopic_description: "", diagnosis: "" },
+    sections: { gross_description: "", microscopic_description: "", immunohistochemistry: "",
+      special_stains: "", molecular_studies: "", diagnosis: "" },
+  };
+}
+
+export function changeDraftSpecimen(draft: Draft, specimenId: string, action: "reset" | "remove"): Draft {
+  return {
+    ...draft,
+    specimens: action === "remove"
+      ? draft.specimens.filter(item => item.id !== specimenId)
+      : draft.specimens.map(item => item.id === specimenId
+        ? { ...item, expandedFindings: [], findingsReviewRequired: false,
+          sections: blankSpecimen(item.id, item.identifier).sections } : item),
+    templateContributions: draft.templateContributions.filter(item =>
+      item.owner.scope === "report" || item.owner.specimenId !== specimenId),
   };
 }
 
 export function emptyDraft(data: NewDraft): Draft {
   return {
-    patientId: data.patient_id, identifier: data.patient_identifier,
-    firstName: "", lastName: "", birthDate: "", sex: "",
+    reportId: data.report_id, patientId: data.patient_id, identifiers: [data.patient_identifier],
+    givenNames: "", familyName: "", birthDate: "", sex: null,
     caseId: data.case_id, accession: data.accession_number,
     specimens: [blankSpecimen(data.specimen_id, data.specimen_identifier)],
     sections: { clinical_information: "", comments: "" },
@@ -91,47 +179,72 @@ export function emptyDraft(data: NewDraft): Draft {
   };
 }
 
-type ReportSnapshot = {
+export type ReportSnapshot = {
+  id: string;
   patient: {
-    id: string; identifiers: Identifier[]; full_name: string; birth_date: string | null;
-    administrative_gender: string | null;
-    cases: { id: string; accession_number: string;
-      specimens: (Omit<Specimen, "sections" | "collection_date" | "specimen_name"> &
+    id: string; identifiers: Identifier[]; given_names: string; family_name: string; birth_date: string | null;
+    administrative_gender: AdministrativeSex | null;
+    cases: { id: string; accession_number: string; requesting_service?: string | null;
+      requesting_physician?: string | null; date_received?: string | null;
+      specimens: (Omit<Specimen, "sections" | "expandedFindings" | "findingsReviewRequired" | "collection_date" | "specimen_name"> &
         { collection_date: string | null; specimen_name: string | null })[];
     }[];
   };
   case_id: string;
   reporting_pathologist: string;
-  specimen_findings: ({ specimen_id: string } & Record<SpecimenSection, string | null>)[];
+  pathologist_title?: string | null;
+  report_date?: string | null;
+  signature?: string | null;
+  finalized_at?: string | null;
+  specimen_findings: ({ specimen_id: string } & Partial<Record<OptionalFinding, string | null>>
+    & Record<Exclude<SpecimenSection, OptionalFinding>, string | null>)[];
 } & Record<CaseSection, string | null>;
 
 const omittedIfBlank = (value: string) => value.trim() ? value : null;
 
+// Match Python's whitespace set and the browser's standalone BOM handling.
+export function reportTextOrNull(value?: string | null): string | null {
+  return value == null || /^[\p{White_Space}\x1c-\x1f\uFEFF]*$/u.test(value) ? null : value;
+}
+
 export function reportSnapshot(draft: Draft): ReportSnapshot {
   return {
+    id: draft.reportId,
     patient: {
       id: draft.patientId,
-      identifiers: [draft.identifier],
-      full_name: [draft.firstName.trim(), draft.lastName.trim()].filter(Boolean).join(" "),
+      identifiers: draft.identifiers.map(item => ({ ...item })),
+      given_names: draft.givenNames,
+      family_name: draft.familyName,
       birth_date: draft.birthDate || null,
-      administrative_gender: omittedIfBlank(draft.sex),
+      administrative_gender: draft.sex,
       cases: [{
         id: draft.caseId, accession_number: draft.accession,
-        specimens: draft.specimens.map(({ sections, ...specimen }) => ({
+        requesting_service: omittedIfBlank(draft.requestingService ?? ""),
+        requesting_physician: omittedIfBlank(draft.requestingPhysician ?? ""),
+        date_received: draft.dateReceived || null,
+        specimens: draft.specimens.map(({ sections, expandedFindings, findingsReviewRequired, ...specimen }) => ({
           ...specimen, specimen_name: omittedIfBlank(specimen.specimen_name),
+          fixative_preservation: omittedIfBlank(specimen.fixative_preservation ?? ""),
           collection_date: specimen.collection_date || null,
         })),
       }],
     },
     case_id: draft.caseId,
-    clinical_information: omittedIfBlank(draft.sections.clinical_information),
-    comments: omittedIfBlank(draft.sections.comments),
+    clinical_information: reportTextOrNull(draft.sections.clinical_information),
+    comments: reportTextOrNull(draft.sections.comments),
     reporting_pathologist: draft.pathologist,
+    pathologist_title: draft.pathologistTitle,
+    report_date: draft.reportDate,
+    signature: draft.signature,
+    finalized_at: draft.finalizedAt,
     specimen_findings: draft.specimens.map(({ id, sections }) => ({
       specimen_id: id,
-      gross_description: omittedIfBlank(sections.gross_description),
-      microscopic_description: omittedIfBlank(sections.microscopic_description),
-      diagnosis: omittedIfBlank(sections.diagnosis),
+      gross_description: reportTextOrNull(sections.gross_description),
+      microscopic_description: reportTextOrNull(sections.microscopic_description),
+      immunohistochemistry: reportTextOrNull(sections.immunohistochemistry),
+      special_stains: reportTextOrNull(sections.special_stains),
+      molecular_studies: reportTextOrNull(sections.molecular_studies),
+      diagnosis: reportTextOrNull(sections.diagnosis),
     })),
   };
 }
@@ -139,12 +252,16 @@ export function reportSnapshot(draft: Draft): ReportSnapshot {
 export function exampleDraft(report: ReportSnapshot): Draft {
   const selectedCase = report.patient.cases.find(item => item.id === report.case_id);
   if (!selectedCase) throw new Error("The synthetic example is missing its case.");
-  const [firstName, ...lastName] = report.patient.full_name.split(" ");
   return {
-    patientId: report.patient.id, identifier: report.patient.identifiers[0],
-    firstName, lastName: lastName.join(" "), birthDate: report.patient.birth_date ?? "",
-    sex: report.patient.administrative_gender ?? "", pathologist: report.reporting_pathologist,
+    reportId: report.id, patientId: report.patient.id, identifiers: report.patient.identifiers.map(item => ({ ...item })),
+    givenNames: report.patient.given_names, familyName: report.patient.family_name, birthDate: report.patient.birth_date ?? "",
+    sex: report.patient.administrative_gender ?? null, pathologist: report.reporting_pathologist,
     caseId: selectedCase.id, accession: selectedCase.accession_number, example: true,
+    requestingService: selectedCase.requesting_service ?? "",
+    requestingPhysician: selectedCase.requesting_physician ?? "",
+    dateReceived: selectedCase.date_received ?? "",
+    pathologistTitle: report.pathologist_title, reportDate: report.report_date,
+    signature: report.signature, finalizedAt: report.finalized_at,
     templateContributions: [],
     sections: {
       clinical_information: report.clinical_information ?? "", comments: report.comments ?? "",
@@ -158,6 +275,9 @@ export function exampleDraft(report: ReportSnapshot): Draft {
         sections: {
           gross_description: findings?.gross_description ?? "",
           microscopic_description: findings?.microscopic_description ?? "",
+          immunohistochemistry: findings?.immunohistochemistry ?? "",
+          special_stains: findings?.special_stains ?? "",
+          molecular_studies: findings?.molecular_studies ?? "",
           diagnosis: findings?.diagnosis ?? "",
         },
       };
@@ -182,7 +302,8 @@ import { intersects, trackContribution, type ContributionLocation, type TextRang
 
 export function sectionContributions(draft: Draft, specimenId: string, section: Section): TemplateContribution[] {
   return draft.templateContributions.filter(item =>
-    item.section === section && (section in caseSections || item.specimenId === specimenId));
+    item.reportId === draft.reportId && item.section === section
+    && (item.owner.scope === "report" || item.owner.specimenId === specimenId));
 }
 
 export function updateSection(draft: Draft, specimenId: string, section: Section, value: string): Draft {
@@ -199,12 +320,28 @@ export function updateSection(draft: Draft, specimenId: string, section: Section
 
 export function commitTemplate(draft: Draft, specimenId: string, section: Section, commit: TemplateCommit): Draft {
   const before = sectionText(draft, specimenId, section);
-  if (before !== commit.expectedText || !draft.specimens.some(item => item.id === specimenId)) {
+  if (before !== commit.expectedText || section === "special_stains" || section === "molecular_studies") {
     throw new Error("The report changed. Reopen this template before applying the update.");
   }
-  const { form, placement } = commit;
+  const { form, placement, context, contributionId } = commit;
   const sectionForms = sectionContributions(draft, specimenId, section);
-  const previous = sectionForms.find(item => item.specimenId === specimenId && item.templateId === form.templateId);
+  const previous = sectionForms.find(item => item.id === contributionId);
+  const specimen = draft.specimens.find(item => item.id === specimenId);
+  if (contributionId) {
+    if (!previous || previous.templateId !== form.templateId || previous.templateVersion !== form.templateVersion) {
+      throw new Error("The confirmed template or its version has changed. Reopen the template.");
+    }
+    if (previous.owner.scope === "specimen" && !matchesTemplateContext(specimen, previous.context)) {
+      throw new Error("The saved template belongs to a different specimen context. Review the report text manually.");
+    }
+  } else {
+    if (!matchesTemplateContext(specimen, context)) {
+      throw new Error("The specimen context changed. Reopen the template before inserting.");
+    }
+    if (sectionForms.some(item => item.context.specimenId === specimenId && item.templateId === form.templateId)) {
+      throw new Error("Update the saved contribution instead of inserting a duplicate.");
+    }
+  }
   const otherForms = new Set(sectionForms.filter(item => item !== previous));
   let range: TextRange;
   let prefix = "";
@@ -243,7 +380,9 @@ export function commitTemplate(draft: Draft, specimenId: string, section: Sectio
     return { ...item, location: { kind: "intact" as const, start: item.location.start + shift,
       end: item.location.end + shift } };
   });
-  templateContributions.push({ ...form, specimenId, section, location: form.insertedText
+  const owner: TemplateOwner = section in caseSections ? { scope: "report" } : { scope: "specimen", specimenId };
+  templateContributions.push({ ...form, id: previous?.id ?? crypto.randomUUID(), reportId: draft.reportId,
+    owner: previous?.owner ?? owner, context: previous?.context ?? context, section, location: form.insertedText
     ? { kind: "intact", start: range.start + prefix.length, end: range.start + insert.length }
     : { kind: "deleted" } });
   return { ...writeSection(draft, specimenId, section, after), templateContributions };

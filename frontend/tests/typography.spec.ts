@@ -108,7 +108,7 @@ test("reading size updates and persists without changing report text or print ty
   const gross = page.getByLabel("Gross description", { exact: true });
   const diagnosis = page.getByLabel("Diagnosis", { exact: true });
   const previewButton = page.getByRole("button", { name: "Preview report" });
-  const preview = page.locator(".report-preview");
+  const preview = page.getByRole("dialog", { name: "Report preview" }).locator(".report-preview");
   await expect(diagnosis).toHaveCSS("font-size", "16px");
   await expect(diagnosis).toHaveCSS("font-weight", "400");
   await expect(gross).toHaveCSS("font-size", "16px");
@@ -129,11 +129,12 @@ test("reading size updates and persists without changing report text or print ty
   await page.getByRole("button", { name: "Open synthetic example" }).click();
   await expect(gross).toHaveCSS("font-size", "22px");
   await previewButton.click();
-  await expect(preview).toHaveCSS("font-size", "22px");
+  await expect(preview).toHaveCSS("font-size", "14.6667px");
   expect(await preview.textContent()).toBe(original);
   await page.emulateMedia({ media: "print" });
-  await expect(preview).toHaveCSS("font-size", "14.4px");
-  expect(await preview.textContent()).toBe(original);
+  const print = page.locator(".report-print .report-preview");
+  await expect(print).toHaveCSS("font-size", "14.6667px");
+  await expect(print.locator("h1")).toHaveText("Surgical Pathology Report");
 });
 
 test("controls and dialogs reflow at mobile and zoom-equivalent widths", async ({ page }, testInfo) => {
@@ -162,7 +163,7 @@ test("controls and dialogs reflow at mobile and zoom-equivalent widths", async (
     const trigger = page.getByRole("button", { name: "Open templates for Gross description" });
     expect((await trigger.boundingBox())?.height).toBeGreaterThanOrEqual(44);
     await trigger.click();
-    const dialog = page.getByRole("dialog", { name: "Reporting templates" });
+    const dialog = page.getByRole("dialog", { name: / template$/ });
     await expect(dialog.getByLabel("Applicable template")).toBeVisible();
     await expect(dialog.getByLabel("Tissue identified at gross examination")).toBeVisible();
     if (width === 320) {
@@ -203,7 +204,7 @@ test("clinical headings align with ghost template buttons and every report field
   await expect(trigger).toBeFocused();
   await expect(trigger).toHaveCSS("outline-style", "solid");
   await trigger.press("Enter");
-  await expect(page.getByRole("dialog", { name: "Reporting templates" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: / template$/ })).toBeVisible();
   await page.keyboard.press("Escape");
 
   const micro = editor.getByRole("textbox", { name: "Microscopic description" });
