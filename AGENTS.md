@@ -1,11 +1,13 @@
 # PathoDesk development instructions
 
-- Follow [the requirements](docs/requirements.md) and work one approved milestone at a time. Milestone 4 covers the local graphical report editor and API. Wait for explicit approval before starting milestone 5.
+- Read [docs/requirements.md](docs/requirements.md) before proposing or implementing every implementation task. It is the authoritative requirements reference. Identify the relevant requirements and architectural invariants, and check the proposed changes against them before editing.
+- Report conflicts before implementing contradictory changes. Preserve approved requirements and never silently remove, weaken or reinterpret them. Explicit project-owner revisions supersede earlier requirements. Document the revision and update the requirements when the owner establishes or approves a change.
+- Work one approved milestone at a time. The six pre-database work packages are complete. Conceptual database design is the current phase; obtain explicit approval before starting database implementation.
 - Explain important architecture decisions and unfamiliar technologies in terms of the workflow they support. Ask before adding major dependencies or changing established requirements. Introduce tooling only when the current milestone needs it.
 - Keep clinical records, report text, template definitions, and rendering logic separate. Keep UI components independent of individual template definitions. Preserve patient, case, and specimen identity and associations through every workflow.
 - Use exclusively synthetic patient data in fixtures, screenshots, logs, demos, and documentation. Run development services locally and keep them off the public internet.
 - Treat template output as editable draft text. Require explicit user action before inserting it or replacing existing text. Render only explicitly supplied findings with deterministic logic. Diagnosis content comes from the pathologist.
 - Document each template's source, version, clinical review status, and licensing or redistribution constraints. Use original educational prototype content and label it accordingly. Obtain permission before redistributing proprietary protocols.
 - Add automated tests alongside implemented functionality. Cover normal workflows and relevant failure cases, including cross-specimen isolation, draft preservation, and version integrity when those features are introduced. Run the relevant checks and report what was verified.
-- Keep the README, requirements, and roadmap in sync with approved scope and behavior.
+- Keep implemented and planned functionality accurately distinguished. The README, roadmap and other documents may summarize or link to requirements and must not establish conflicting requirements. Include relevant requirement compliance and any exceptions in the implementation completion report.
 - Follow [the PathoDesk brand guidelines](BRAND_GUIDELINES.md) for all user interface work. Use the existing typography tokens and Logo component, and preserve the approved cell master.

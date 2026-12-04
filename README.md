@@ -1,10 +1,16 @@
 # PathoDesk
 
-PathoDesk is a software engineering portfolio project simulating pathology reporting and patient record management in a single hospital. Its core workflow follows a patient through a pathology case and its specimens, from manual drafting to specimen-specific reporting assistance.
+PathoDesk is a software engineering portfolio project for an independent pathology laboratory that receives specimens from multiple hospitals, clinics and physicians. The laboratory maintains its own patient records and accession numbering. The core workflow follows a patient through a pathology case and its specimens, from manual drafting to specimen-specific reporting assistance.
 
 The reporting assistant uses reusable JSON templates to turn explicitly entered observations into editable draft text through deterministic rules. Pathologists retain control of the report content and diagnosis.
 
 PathoDesk has a local graphical editor for synthetic drafts. It uses the same Python report engine and educational templates as the terminal demonstration. The browser keeps one draft and its confirmed template forms in memory for the current page session.
+
+The stateless draft validation API checks an incomplete working draft independently of clinical report validation. Preview and print use the canonical clinical report returned by the backend and always show unsigned draft status. The prototype displays the first identifier in its fictional hospital namespace when present and otherwise uses the first recorded identifier. It retains all identifiers in report and draft snapshots. Future patient management will define the primary display policy across issuing authorities.
+
+All six pre-database work packages are complete. The current phase is conceptual database design. The [authoritative requirements](docs/requirements.md) describe approved behavior and deferred work. The [database design context](DATABASE_DESIGN_CONTEXT.md) records the current contracts, verified synthetic examples and open design decisions. The full catalog and narrative regression checks use local template and reference files excluded from Git.
+
+The preferred persistence approach uses lossless JSON for working drafts and structured relational storage for completed reports and canonical patient, case and specimen identities. PostgreSQL is the preferred candidate pending formal selection. A clinical report version is created when a pathologist marks a report as done. Future editing will use server-enforced exclusive report access. The schema, matching rules and formal authorization workflow remain open. See the [roadmap](docs/roadmap.md).
 
 The standard local catalog contains 52 clinically unvalidated G085 templates. The catalog files are excluded from Git pending reuse review. A separate checkout needs an authorized local copy to run the catalog tests or use the templates.
 
@@ -52,4 +58,6 @@ In the original Windows workspace, `.\.local-python\tools\python.exe` is the wor
 
 Python callers can build a `PathologyReport` from model instances or validate a dictionary with `PathologyReport.model_validate(data)`, then pass the result to `render_report(report)`. Use a fresh validated snapshot to edit supplied content. The renderer prints supplied findings and diagnoses verbatim as text sections. It skips absent optional fields.
 
-The milestone uses UUIDs for internal identity. Patient name and at least one patient identifier are required. Dates accept complete calendar dates or can be left unknown. Identifier pairs are unique per patient, accessions per patient's cases, and specimen labels per case. Clinical information and Comments are case-level. Diagnosis and gross and microscopic descriptions belong to individual specimens. Signature text and a timezone-aware finalization timestamp can be supplied together for display. Verified signing, report versioning, and hospital-wide uniqueness are later work.
+The local editor asks for confirmation before changing the clinical identity of a specimen with retained findings or saved forms. The [editor guide](docs/gui.md#manage-specimens) describes how to review those findings and inspect the original context of saved templates.
+
+The prototype uses UUIDs for patient, case, specimen and report identity. Validated reports currently require at least one populated name component and at least one patient identifier from any valid namespace. The eventual mandatory identifier rules, matching policy and uniqueness scopes remain open. Dates accept complete calendar dates or can be left unknown. The prototype checks identifier pairs per patient, accessions across that patient's cases, and specimen labels per case. Clinical information and Comments are case-wide. Diagnosis and specimen descriptions belong to individual specimens. Recorded signature and timestamp pairs are displayed as unverified metadata. Development is local-first and uses synthetic data until clinical data security controls are implemented and verified.
