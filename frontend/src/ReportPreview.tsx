@@ -63,8 +63,9 @@ function ReportDocument({ report, generated, children }: { report: ReportSnapsho
         <Detail label={date ? "Report date" : "Draft generation date"} value={date ?? generated} />
       </dl>
     </div>
-    {selectedCase.specimens.length === 0 && clinical}
-    {selectedCase.specimens.map((specimen, index) => {
+    <ClinicalSection title="Diagnosis" text={report.diagnosis} />
+    {clinical}
+    {selectedCase.specimens.map(specimen => {
       const sections = findings.get(specimen.id);
       return <section key={specimen.id} className="document-specimen">
         <header>
@@ -73,8 +74,6 @@ function ReportDocument({ report, generated, children }: { report: ReportSnapsho
           {specimen.collection_date && <p>Collection date: {dateLabel(specimen.collection_date)}</p>}
           {specimen.fixative_preservation && <p>Fixative / preservation: {specimen.fixative_preservation}</p>}
         </header>
-        <ClinicalSection title="Diagnosis" text={sections?.diagnosis} />
-        {index === 0 && clinical}
         <ClinicalSection title="Gross description" text={sections?.gross_description} />
         <ClinicalSection title="Microscopic description" text={sections?.microscopic_description} />
         {optionalFindings.map(section =>

@@ -228,7 +228,8 @@ def open_example() -> StoredReport:
     draft = ReportDraft.model_validate({
         "id": report.id, "patient": patient, "case": {**case, "specimens": specimens},
         "reporting_pathologist": report.reporting_pathologist, "is_example": True,
-        "sections": {"clinical_information": report.clinical_information or "", "comments": report.comments or ""},
+        "sections": {"diagnosis": report.diagnosis or "", "clinical_information": report.clinical_information or "",
+                     "comments": report.comments or ""},
     })
     return session.example(draft)
 

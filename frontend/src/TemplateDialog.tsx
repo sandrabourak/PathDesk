@@ -41,7 +41,9 @@ function templateChoices(summaries: TemplateSummary[], contributions: TemplateCo
   const choices = summaries.map(summary => {
     const saved = contributions.find(item => item.context.specimenId === specimen?.id && item.templateId === summary.id);
     if (saved) savedChoices.add(saved.id);
-    const label = saved && saved.context.catalogName !== specimen?.template_specimen_name
+    const label = summary.section === "diagnosis"
+      ? `${summary.label} (${saved ? "saved for" : "new for"} Specimen ${saved?.context.specimenIdentifier || specimen?.identifier || "(unlabelled)"})`
+      : saved && saved.context.catalogName !== specimen?.template_specimen_name
       ? `${summary.label} (saved for ${saved.context.catalogName})` : summary.label;
     return { key: summary.id, templateId: summary.id, label, saved };
   });

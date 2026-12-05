@@ -117,15 +117,17 @@ test("creates a report, edits two specimens for a registered patient, and previe
   await page.getByLabel("Collection date").fill("2026-02-20");
   await expect(page.getByLabel("Requesting service")).toHaveValue("Synthetic referral clinic");
   await page.getByLabel("Gross description", { exact: true }).fill("Synthetic second specimen.");
-  await page.getByLabel("Diagnosis", { exact: true }).fill("Synthetic diagnosis B.");
+  await expect(page.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic diagnosis A.");
+  const diagnosis = "A. Gastric antrum biopsy:\nSynthetic diagnosis A.\n\nB. Duodenal biopsy:\nSynthetic diagnosis B.\n\nIntegrated synthetic conclusion.";
+  await page.getByLabel("Diagnosis", { exact: true }).fill(diagnosis);
   await page.getByRole("button", { name: /Specimen A/ }).click();
   await expect(page.getByLabel("Gross description", { exact: true })).toHaveValue("Synthetic first specimen.");
-  await expect(page.getByLabel("Diagnosis", { exact: true })).toHaveValue("Synthetic diagnosis A.");
+  await expect(page.getByLabel("Diagnosis", { exact: true })).toHaveValue(diagnosis);
   await expect(page.getByLabel("Clinical information", { exact: true })).toHaveValue("Synthetic clinical information.");
   const validation = page.waitForRequest(request => request.url().endsWith("/api/reports/validate"));
   await page.getByRole("button", { name: "Preview report" }).click();
   expect((await validation).postDataJSON()).toMatchObject({
-    id: reportId, patient: { given_names: "Synthetic Anne-Marie", family_name: "de l’Étoile 山田", administrative_gender: "unknown" },
+    id: reportId, diagnosis, patient: { given_names: "Synthetic Anne-Marie", family_name: "de l’Étoile 山田", administrative_gender: "unknown" },
   });
   const preview = page.getByRole("dialog", { name: "Report preview" }).locator(".report-preview");
   await expect(preview).toContainText("de l’Étoile 山田, Synthetic Anne-Marie");
@@ -135,12 +137,15 @@ test("creates a report, edits two specimens for a registered patient, and previe
   const blocks = preview.locator(".document-specimen");
   await expect(blocks).toHaveCount(2);
   await expect(blocks.nth(0).locator("h2, header p, h3")).toHaveText([
-    "Specimen A — Gastric antrum biopsy", "Collection date: 15/01/2026", "Diagnosis",
-    "Clinical information (case-wide)", "Gross description", "Microscopic description",
+    "Specimen A — Gastric antrum biopsy", "Collection date: 15/01/2026", "Gross description", "Microscopic description",
   ]);
   await expect(blocks.nth(0)).toContainText("Synthetic first specimen.");
   await expect(blocks.nth(1)).toContainText("Collection date: 20/02/2026");
-  await expect(blocks.nth(1)).toContainText("Synthetic diagnosis B.");
+  await expect(blocks.nth(1)).not.toContainText("Synthetic diagnosis B.");
+  await expect(preview.locator(".document-section h3").first()).toHaveText("Diagnosis");
+  await expect(preview.getByRole("heading", { name: "Diagnosis", exact: true })).toHaveCount(1);
+  const diagnosisBlock = preview.locator(".document-section").filter({ has: page.getByRole("heading", { name: "Diagnosis", exact: true }) });
+  expect(await diagnosisBlock.locator(".document-clinical-text").textContent()).toBe(diagnosis);
   await expect(blocks.nth(1)).toContainText("Synthetic second specimen.");
   await expect(blocks.nth(1)).not.toContainText("Synthetic first specimen.");
   await expect(preview.getByRole("heading", { name: "Clinical information (case-wide)" })).toHaveCount(1);
@@ -466,5 +471,5 @@ test("combines selected polyp architecture and grade without generating a diagno
   await dialog.getByRole("button", { name: "Insert into report" }).click();
   await dialog.getByRole("button", { name: "Replace", exact: true }).click();
   await expect(page.getByLabel("Microscopic description", { exact: true })).toHaveValue(text);
-  await expect(page.getByLabel("Diagnosis", { exact: true })).toHaveValue("Mild chronic gastritis.");
+  await expect(page.getByLabel("Diagnosis", { exact: true })).toHaveValue(/Mild chronic gastritis\.[\s\S]*Duodenal mucosa/);
 });

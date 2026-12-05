@@ -152,7 +152,7 @@ class PathoDeskApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         text = response.json()["text"]
         self.assertNotIn(report["id"], text)
-        self.assertIn("Diagnosis\nSpecimen A\nMild chronic gastritis.", text)
+        self.assertIn("Diagnosis\nSpecimen A — Endoscopic biopsy · Gastric antrum\nMild chronic gastritis.", text)
         self.assertIn("Specimen B\nThree pale tissue fragments.", text)
         report["specimen_findings"][0]["specimen_id"] = str(uuid4())
         self.assertEqual((await self.client.post("/api/reports/validate", json=report)).status_code, 422)

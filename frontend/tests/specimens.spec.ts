@@ -120,7 +120,8 @@ test("reset clears only the targeted specimen and its forms", async ({ page }) =
   await page.keyboard.press("Escape");
   await specimen(page, "A").click();
   await expect(gross).toHaveValue("");
-  await expect(page.getByLabel("Diagnosis", { exact: true })).toHaveValue("");
+  await expect(page.getByLabel("Diagnosis", { exact: true })).toHaveValue(/Mild chronic gastritis/);
+  await expect(page.getByRole("button", { name: "Acknowledge Diagnosis review" })).toBeVisible();
   await expect(page.getByLabel("Microscopic description", { exact: true })).toHaveValue("");
   await expect(page.getByLabel("Collection date")).toHaveValue("2026-01-15");
   await expect(page.getByRole("combobox", { name: "Specimen name" })).toHaveValue("Gastric antrum biopsy");
@@ -179,7 +180,7 @@ test("removal, final-specimen empty state and undo preserve complete draft state
   await expect(shared.getByLabel("Clinical indication", { exact: true })).toHaveValue("Synthetic shared observation");
   await expect(shared.getByText("Original template context: Specimen A", { exact: false })).toBeVisible();
   await shared.getByRole("button", { name: "Close dialog" }).click();
-  await expect(page.getByLabel("Diagnosis", { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Diagnosis", { exact: true })).toHaveValue(/Mild chronic gastritis/);
   await page.getByRole("button", { name: "Preview report" }).click();
   await expect(page.getByRole("dialog", { name: "Report preview" }).locator(".report-preview"))
     .toContainText("Intermittent upper abdominal discomfort");

@@ -8,6 +8,8 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StrictStr, StringConstraints, TypeAdapter
 from pydantic import ValidationInfo, field_validator, model_validator
 
+from .diagnosis import append_specimen_diagnosis, specimen_key
+
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, pattern=r"^[^\r\n]+$")]
 PatientName = Annotated[str, StringConstraints(strict=True, pattern=r"^[^\r\n]*$")]
 AdministrativeSex = Literal["female", "male", "other", "unknown"]
@@ -122,7 +124,6 @@ class SpecimenFindings(RecordModel):
     immunohistochemistry: ReportText = None
     special_stains: ReportText = None
     molecular_studies: ReportText = None
-    diagnosis: ReportText = None
 
 
 class PathologyReport(RecordModel):
@@ -132,11 +133,43 @@ class PathologyReport(RecordModel):
     reporting_pathologist: Label
     pathologist_title: Label | None = None
     report_date: date | None = None
+    diagnosis: ReportText = None
     clinical_information: ReportText = None
     specimen_findings: tuple[SpecimenFindings, ...] = ()
     comments: ReportText = None
     signature: Label | None = None
     finalized_at: AwareDatetime | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_specimen_diagnoses(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        findings = value.get("specimen_findings")
+        if not isinstance(findings, (list, tuple)) or not any(
+            isinstance(entry, dict) and "diagnosis" in entry for entry in findings
+        ):
+            return value
+        patient = Patient.model_validate(value.get("patient"))
+        selected = next((case for case in patient.cases if case.id == specimen_key(value.get("case_id"))), None)
+        if selected is None:
+            raise ValueError("report case must belong to the patient")
+        specimens = {item.id: item for item in selected.specimens}
+        legacy = {}
+        migrated = []
+        for entry in findings:
+            if isinstance(entry, dict) and "diagnosis" in entry:
+                entry = dict(entry)
+                key = specimen_key(entry.get("specimen_id"))
+                if key not in specimens or key in legacy:
+                    raise ValueError("legacy diagnoses must refer to distinct specimens in the report case")
+                legacy[key] = REPORT_TEXT.validate_python(entry.pop("diagnosis"))
+            migrated.append(entry)
+        diagnosis = REPORT_TEXT.validate_python(value.get("diagnosis")) or ""
+        for specimen in selected.specimens:
+            if text := legacy.get(specimen.id):
+                diagnosis = append_specimen_diagnosis(diagnosis, specimen.model_dump(), text, specimen.identifier)
+        return {**value, "diagnosis": diagnosis or None, "specimen_findings": migrated}
 
     @model_validator(mode="before")
     @classmethod

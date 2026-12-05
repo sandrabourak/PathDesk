@@ -240,14 +240,14 @@ test("A4 and plain text use the same validated clinical data while the working d
   for (const value of [
     "SYN-WP5-CASE", "Gastroenterology", "Dr. Synthetic Referrer", "gastric   ANTRUM biopsy",
     "10% neutral buffered formalin", "Fresh / unfixed", "Dr. Synthetic", "Synthetic consultant",
-    "Revised synthetic diagnosis.", ...Object.values(saved.case.specimens[0].sections).slice(1),
-    "Synthetic diagnosis B", "Synthetic microscopy C.", "Synthetic archived signature",
+    "Revised synthetic diagnosis.", ...Object.values(saved.case.specimens[0].sections),
+    "Synthetic microscopy C.", "Synthetic archived signature",
   ]) {
     expect(text).toContain(value);
     expect(a4).toContain(value);
     expect(printText).toContain(value);
   }
-  for (const value of Object.values(saved.sections)) {
+  for (const value of ["Revised synthetic diagnosis.", saved.sections.clinical_information, saved.sections.comments]) {
     expect(a4.split(value)).toHaveLength(2);
     expect(text.split(value)).toHaveLength(2);
   }

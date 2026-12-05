@@ -17,6 +17,8 @@ The six pre-database work packages and the patient-centered refactoring prepare 
 
 ## Architecture and tooling
 
+- Diagnosis is report-wide and retains specimen context on confirmed diagnostic template contributions. Future multi-section generation may create several independent contributions from one confirmed interaction. Date received stays case-level while specimen receipt dates remain a possible extension.
+- The future lifecycle must distinguish an editable draft, finalized clinical report, amendment in progress and amended finalized report. Finalized content remains recoverable and changes through a repeatable amendment workflow. The relationship between marking done, clinical version creation, finalization, signing and release remains a lifecycle design decision. Future authorization must evaluate unresolved Diagnosis and specimen findings reviews.
 - Prototype preview and print consume the validated clinical response and always show unsigned draft status. Genuine authorization will require a verified signer, an authorized transition, an immutable issued snapshot and an audit record. Imported signature metadata alone has no authorization effect.
 - The pre-database specimen integrity work adds a draft-only unresolved findings review indication. Future report authorization should check for unresolved specimen reviews before allowing authorization and keep that check separate from template applicability. Review acknowledgment records that the retained text was reviewed and has no signing or authorization effect. Authorization rules remain future work.
 - The first milestone uses Pydantic to validate the Python domain model independently of HTTP, storage, and the UI. Tests use Python's built-in unittest runner.

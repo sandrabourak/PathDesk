@@ -3,6 +3,7 @@
 from datetime import date
 from uuid import uuid4
 
+from .diagnosis import append_specimen_diagnosis
 from .models import Case, PathologyReport, Patient, PatientIdentifier, Specimen, SpecimenFindings
 from .reporting import render_report
 
@@ -45,19 +46,21 @@ def build_example_report() -> PathologyReport:
         patient=patient,
         case_id=case.id,
         reporting_pathologist="Dr. Example",
+        diagnosis=append_specimen_diagnosis(
+            append_specimen_diagnosis("", stomach.model_dump(), "Mild chronic gastritis.", stomach.identifier),
+            duodenum.model_dump(), "Duodenal mucosa without significant histologic abnormality.", duodenum.identifier,
+        ),
         clinical_information="Intermittent upper abdominal discomfort. Mild antral erythema at endoscopy.",
         specimen_findings=(
             SpecimenFindings(
                 specimen_id=stomach.id,
                 gross_description="Two tan tissue fragments.",
                 microscopic_description="Antral mucosa with mild chronic inflammation.",
-                diagnosis="Mild chronic gastritis.",
             ),
             SpecimenFindings(
                 specimen_id=duodenum.id,
                 gross_description="Three pale tissue fragments.",
                 microscopic_description="Duodenal mucosa with preserved villous architecture.",
-                diagnosis="Duodenal mucosa without significant histologic abnormality.",
             ),
         ),
         comments="Synthetic example for an educational prototype.",

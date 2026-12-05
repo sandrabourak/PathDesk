@@ -34,18 +34,17 @@
         "specimen_type": "Endoscopic biopsy",
         "anatomical_source": "Gastric antrum",
         "sections": {
-          "diagnosis": "Synthetic diagnosis",
           "gross_description": "  🧪 Synthetic preface.\n\nTwo tissue fragments, as recorded.\n ",
           "microscopic_description": "  α positive ≥ 2+\n\n  • 10 µm\n\t",
           "immunohistochemistry": "Synthetic IHC observation.",
           "special_stains": "Synthetic stain observation.",
           "molecular_studies": "Synthetic molecular observation."
         },
-        "findings_review_required": true,
         "expanded_findings": [
           "immunohistochemistry",
           "special_stains"
-        ]
+        ],
+        "findings_review_required": true
       },
       {
         "id": "00000000-0000-0000-0000-000000000069",
@@ -57,17 +56,16 @@
         "specimen_type": null,
         "anatomical_source": null,
         "sections": {
-          "diagnosis": "Synthetic diagnosis B",
           "gross_description": " \t\n",
           "microscopic_description": "",
           "immunohistochemistry": "",
           "special_stains": "",
           "molecular_studies": ""
         },
-        "findings_review_required": false,
         "expanded_findings": [
           "molecular_studies"
-        ]
+        ],
+        "findings_review_required": false
       },
       {
         "id": "00000000-0000-0000-0000-00000000006a",
@@ -79,15 +77,14 @@
         "specimen_type": null,
         "anatomical_source": null,
         "sections": {
-          "diagnosis": "",
           "gross_description": "",
           "microscopic_description": "Synthetic microscopy C.",
           "immunohistochemistry": "",
           "special_stains": "",
           "molecular_studies": ""
         },
-        "findings_review_required": false,
-        "expanded_findings": []
+        "expanded_findings": [],
+        "findings_review_required": false
       }
     ]
   },
@@ -97,6 +94,7 @@
   "signature": null,
   "finalized_at": null,
   "sections": {
+    "diagnosis": "Specimen A — Gastric antrum biopsy\nSynthetic diagnosis\n\nSpecimen B-02 — Synthetic custom specimen\nSynthetic diagnosis B",
     "clinical_information": "Case-wide synthetic context.",
     "comments": "Synthetic case comments.\n"
   },
@@ -254,7 +252,9 @@
         "specimen_type": null,
         "anatomical_source": null
       },
-      "optional": ["observation"],
+      "optional": [
+        "observation"
+      ],
       "inputs": {
         "observation": "Synthetic original comment."
       },
@@ -266,5 +266,6 @@
       }
     }
   ],
+  "diagnosis_review_required": false,
   "is_example": false
 }

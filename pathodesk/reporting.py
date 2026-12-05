@@ -58,7 +58,7 @@ def render_report(report: PathologyReport) -> str:
             lines.append(f"Collection date: {specimen.collection_date.isoformat()}")
         if specimen.fixative_preservation is not None:
             lines.append(f"Fixative / preservation: {specimen.fixative_preservation}")
-    _append_specimen_section(lines, report, findings_by_id, "diagnosis", "Diagnosis")
+    _append_section(lines, "Diagnosis", report.diagnosis)
     _append_section(lines, "Clinical information", report.clinical_information)
     _append_specimen_section(lines, report, findings_by_id, "gross_description", "Gross description")
     _append_specimen_section(lines, report, findings_by_id, "microscopic_description", "Microscopic description")

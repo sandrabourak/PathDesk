@@ -1,4 +1,5 @@
-export const caseSections = {
+export const reportSections = {
+  diagnosis: "Diagnosis",
   clinical_information: "Clinical information",
   comments: "Comments",
 } as const;
@@ -8,16 +9,15 @@ export const specimenSections = {
   immunohistochemistry: "Immunohistochemistry",
   special_stains: "Special stains",
   molecular_studies: "Molecular studies",
-  diagnosis: "Diagnosis",
 } as const;
 
-export type CaseSection = keyof typeof caseSections;
+export type ReportSection = keyof typeof reportSections;
 export type SpecimenSection = keyof typeof specimenSections;
 export const optionalFindings = ["immunohistochemistry", "special_stains", "molecular_studies"] as const;
 export type OptionalFinding = typeof optionalFindings[number];
-export type Section = CaseSection | SpecimenSection;
+export type Section = ReportSection | SpecimenSection;
 export type TemplateSection = Exclude<Section, "special_stains" | "molecular_studies">;
-export const sectionNames = { ...caseSections, ...specimenSections };
+export const sectionNames = { ...reportSections, ...specimenSections };
 
 export type TemplateMode = "narrative" | "synoptic";
 export type ChoiceInput = { choices: (string | null)[]; other: string };
@@ -116,6 +116,7 @@ export function hasSpecimenFindings(draft: Draft, specimen: Specimen): boolean {
     draft.templateContributions.some(item => item.owner.scope === "specimen" && item.owner.specimenId === specimen.id);
 }
 export type Draft = {
+  diagnosisReviewRequired?: boolean;
   reportId: string;
   patientId: string;
   identifiers: Identifier[];
@@ -129,7 +130,7 @@ export type Draft = {
   requestingPhysician?: string;
   dateReceived?: string;
   specimens: Specimen[];
-  sections: Record<CaseSection, string>;
+  sections: Record<ReportSection, string>;
   templateContributions: TemplateContribution[];
   pathologist: string;
   pathologistTitle?: string | null;
@@ -153,13 +154,17 @@ export function blankSpecimen(id: string, identifier: string): Specimen {
     id, identifier, collection_date: "", specimen_name: "", template_specimen_name: null,
     specimen_type: null, anatomical_source: null,
     sections: { gross_description: "", microscopic_description: "", immunohistochemistry: "",
-      special_stains: "", molecular_studies: "", diagnosis: "" },
+      special_stains: "", molecular_studies: "" },
   };
 }
 
 export function changeDraftSpecimen(draft: Draft, specimenId: string, action: "reset" | "remove"): Draft {
+  const specimen = draft.specimens.find(item => item.id === specimenId);
+  if (!specimen) return draft;
   return {
     ...draft,
+    diagnosisReviewRequired: reportTextOrNull(draft.sections.diagnosis) !== null &&
+      (Boolean(draft.diagnosisReviewRequired) || action === "remove" || hasSpecimenFindings(draft, specimen)),
     specimens: action === "remove"
       ? draft.specimens.filter(item => item.id !== specimenId)
       : draft.specimens.map(item => item.id === specimenId
@@ -176,7 +181,7 @@ export function emptyDraft(data: NewDraft): Draft {
     givenNames: "", familyName: "", birthDate: "", sex: null,
     caseId: data.case_id, accession: data.accession_number,
     specimens: [blankSpecimen(data.specimen_id, data.specimen_identifier)],
-    sections: { clinical_information: "", comments: "" },
+    sections: { diagnosis: "", clinical_information: "", comments: "" },
     templateContributions: [],
     pathologist: "", example: false,
   };
@@ -201,7 +206,7 @@ export type ReportSnapshot = {
   finalized_at?: string | null;
   specimen_findings: ({ specimen_id: string } & Partial<Record<OptionalFinding, string | null>>
     & Record<Exclude<SpecimenSection, OptionalFinding>, string | null>)[];
-} & Record<CaseSection, string | null>;
+} & Record<ReportSection, string | null>;
 
 const omittedIfBlank = (value: string) => value.trim() ? value : null;
 
@@ -233,6 +238,7 @@ export function reportSnapshot(draft: Draft): ReportSnapshot {
       }],
     },
     case_id: draft.caseId,
+    diagnosis: reportTextOrNull(draft.sections.diagnosis),
     clinical_information: reportTextOrNull(draft.sections.clinical_information),
     comments: reportTextOrNull(draft.sections.comments),
     reporting_pathologist: draft.pathologist,
@@ -247,7 +253,6 @@ export function reportSnapshot(draft: Draft): ReportSnapshot {
       immunohistochemistry: reportTextOrNull(sections.immunohistochemistry),
       special_stains: reportTextOrNull(sections.special_stains),
       molecular_studies: reportTextOrNull(sections.molecular_studies),
-      diagnosis: reportTextOrNull(sections.diagnosis),
     })),
   };
 }
@@ -267,6 +272,7 @@ export function exampleDraft(report: ReportSnapshot): Draft {
     signature: report.signature, finalizedAt: report.finalized_at,
     templateContributions: [],
     sections: {
+      diagnosis: report.diagnosis ?? "",
       clinical_information: report.clinical_information ?? "", comments: report.comments ?? "",
     },
     specimens: selectedCase.specimens.map(specimen => {
@@ -281,7 +287,6 @@ export function exampleDraft(report: ReportSnapshot): Draft {
           immunohistochemistry: findings?.immunohistochemistry ?? "",
           special_stains: findings?.special_stains ?? "",
           molecular_studies: findings?.molecular_studies ?? "",
-          diagnosis: findings?.diagnosis ?? "",
         },
       };
     }),
@@ -289,12 +294,15 @@ export function exampleDraft(report: ReportSnapshot): Draft {
 }
 
 export function sectionText(draft: Draft, specimenId: string, section: Section): string {
-  if (section in caseSections) return draft.sections[section as CaseSection];
+  if (section in reportSections) return draft.sections[section as ReportSection];
   return draft.specimens.find(item => item.id === specimenId)?.sections[section as SpecimenSection] ?? "";
 }
 
 function writeSection(draft: Draft, specimenId: string, section: Section, value: string): Draft {
-  if (section in caseSections) return { ...draft, sections: { ...draft.sections, [section]: value } };
+  if (section in reportSections) return {
+    ...draft, sections: { ...draft.sections, [section]: value },
+    ...(section === "diagnosis" && reportTextOrNull(value) === null ? { diagnosisReviewRequired: false } : {}),
+  };
   return {
     ...draft, specimens: draft.specimens.map(item => item.id === specimenId
       ? { ...item, sections: { ...item.sections, [section]: value } } : item),
@@ -383,7 +391,7 @@ export function commitTemplate(draft: Draft, specimenId: string, section: Sectio
     return { ...item, location: { kind: "intact" as const, start: item.location.start + shift,
       end: item.location.end + shift } };
   });
-  const owner: TemplateOwner = section in caseSections ? { scope: "report" } : { scope: "specimen", specimenId };
+  const owner: TemplateOwner = section in reportSections ? { scope: "report" } : { scope: "specimen", specimenId };
   templateContributions.push({ ...form, id: previous?.id ?? crypto.randomUUID(), reportId: draft.reportId,
     owner: previous?.owner ?? owner, context: previous?.context ?? context, section, location: form.insertedText
     ? { kind: "intact", start: range.start + prefix.length, end: range.start + insert.length }

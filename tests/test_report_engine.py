@@ -69,8 +69,8 @@ class ReportEngineTests(unittest.TestCase):
     def test_each_narrative_field_normalizes_only_blank_values(self):
         multiline = "  α positive ≥ 2+\n\n  • 10 µm, β-catenin\n\t"
         specimen_fields = ("gross_description", "microscopic_description", "immunohistochemistry",
-                           "special_stains", "molecular_studies", "diagnosis")
-        for field in ("clinical_information", "comments", *specimen_fields):
+                           "special_stains", "molecular_studies")
+        for field in ("diagnosis", "clinical_information", "comments", *specimen_fields):
             for value, expected in ((None, None), ("", None), (" \n\t\u00a0\u0085\ufeff", None),
                                     ("Synthetic normal text.", "Synthetic normal text."), (multiline, multiline)):
                 with self.subTest(field=field, value=value):
@@ -154,8 +154,8 @@ class ReportEngineTests(unittest.TestCase):
         for label in ("Patient identifier:", "Date of birth:", "Administrative gender:",
                       "Accession number:", "Type:", "Anatomical source:", "Collection date:"):
             self.assertIn(label, header)
-        self.assertIn("Specimen A\nMild chronic gastritis.", diagnoses)
-        self.assertIn("Specimen B\nDuodenal mucosa without significant histologic abnormality.", diagnoses)
+        self.assertIn("Specimen A — Endoscopic biopsy · Gastric antrum\nMild chronic gastritis.", diagnoses)
+        self.assertIn("Specimen B — Endoscopic biopsy · Duodenum\nDuodenal mucosa without significant histologic abnormality.", diagnoses)
         self.assertIn("Intermittent upper abdominal discomfort. Mild antral erythema at endoscopy.", clinical)
         self.assertIn("Specimen A\nTwo tan tissue fragments.", gross)
         self.assertIn("Specimen B\nThree pale tissue fragments.", gross)
@@ -179,7 +179,7 @@ class ReportEngineTests(unittest.TestCase):
         self.assertEqual(PathologyReport.model_validate(report.model_dump()), report)
 
     def test_optional_content_is_omitted_and_render_is_deterministic(self):
-        self.data.update(comments=None, specimen_findings=())
+        self.data.update(diagnosis=None, comments=None, specimen_findings=())
         report = PathologyReport.model_validate(self.data)
         text = render_report(report)
         self.assertEqual(text, render_report(report))

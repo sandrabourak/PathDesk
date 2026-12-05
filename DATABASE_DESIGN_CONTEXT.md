@@ -63,6 +63,7 @@ PathDesk/
     tests/
       catalog.spec.ts
       clinicalFields.spec.ts
+      diagnosis.spec.ts
       draftSerialization.spec.ts
       reportDocument.spec.ts
       patientWorkflow.ts
@@ -76,6 +77,7 @@ PathDesk/
     __init__.py
     __main__.py
     api.py
+    diagnosis.py
     drafts.py
     models.py
     patients.py
@@ -85,6 +87,7 @@ PathDesk/
   templates/ [local definitions excluded]
   tests/
     test_api.py
+    test_diagnosis.py
     test_drafts.py
     test_report_engine.py
     test_patient_workflow.py
@@ -213,7 +216,7 @@ export default defineConfig({
 
 ## 4. Complete Python clinical data models
 
-The clinical model validates identity relationships, labels, name components, identifier namespaces, the selected case, optional authorization metadata and specimen-linked findings. Eight fields share `ReportText`. Its validator maps whitespace-only input to null and preserves every character of nonblank narrative. Legacy history and findings are appended under labels in Clinical information and the legacy diagnostic summary goes into Comments.
+The clinical model validates identity relationships, labels, name components, identifier namespaces, the selected case, optional authorization metadata and specimen-linked findings. Eight fields share `ReportText`, including report-wide Diagnosis. Specimen findings contain only the five description and ancillary fields. Its validator maps whitespace-only input to null and preserves every character of nonblank narrative. Legacy history and findings are appended under labels in Clinical information and the legacy diagnostic summary goes into Comments.
 
 **Source** [`pathodesk/models.py`](pathodesk/models.py#L1)
 
@@ -227,6 +230,8 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StrictStr, StringConstraints, TypeAdapter
 from pydantic import ValidationInfo, field_validator, model_validator
+
+from .diagnosis import append_specimen_diagnosis, specimen_key
 
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, pattern=r"^[^\r\n]+$")]
 PatientName = Annotated[str, StringConstraints(strict=True, pattern=r"^[^\r\n]*$")]
@@ -342,7 +347,6 @@ class SpecimenFindings(RecordModel):
     immunohistochemistry: ReportText = None
     special_stains: ReportText = None
     molecular_studies: ReportText = None
-    diagnosis: ReportText = None
 
 
 class PathologyReport(RecordModel):
@@ -352,11 +356,43 @@ class PathologyReport(RecordModel):
     reporting_pathologist: Label
     pathologist_title: Label | None = None
     report_date: date | None = None
+    diagnosis: ReportText = None
     clinical_information: ReportText = None
     specimen_findings: tuple[SpecimenFindings, ...] = ()
     comments: ReportText = None
     signature: Label | None = None
     finalized_at: AwareDatetime | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_specimen_diagnoses(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        findings = value.get("specimen_findings")
+        if not isinstance(findings, (list, tuple)) or not any(
+            isinstance(entry, dict) and "diagnosis" in entry for entry in findings
+        ):
+            return value
+        patient = Patient.model_validate(value.get("patient"))
+        selected = next((case for case in patient.cases if case.id == specimen_key(value.get("case_id"))), None)
+        if selected is None:
+            raise ValueError("report case must belong to the patient")
+        specimens = {item.id: item for item in selected.specimens}
+        legacy = {}
+        migrated = []
+        for entry in findings:
+            if isinstance(entry, dict) and "diagnosis" in entry:
+                entry = dict(entry)
+                key = specimen_key(entry.get("specimen_id"))
+                if key not in specimens or key in legacy:
+                    raise ValueError("legacy diagnoses must refer to distinct specimens in the report case")
+                legacy[key] = REPORT_TEXT.validate_python(entry.pop("diagnosis"))
+            migrated.append(entry)
+        diagnosis = REPORT_TEXT.validate_python(value.get("diagnosis")) or ""
+        for specimen in selected.specimens:
+            if text := legacy.get(specimen.id):
+                diagnosis = append_specimen_diagnosis(diagnosis, specimen.model_dump(), text, specimen.identifier)
+        return {**value, "diagnosis": diagnosis or None, "specimen_findings": migrated}
 
     @model_validator(mode="before")
     @classmethod
@@ -730,6 +766,32 @@ class PatientSession:
             return self._insert_report(draft.model_copy(update={"patient": patient.snapshot()}))
 ```
 
+### Legacy diagnosis formatting helper
+
+**Source** [`pathodesk/diagnosis.py`](pathodesk/diagnosis.py#L1)
+
+```python
+"""Formatting shared by clinical and working-draft legacy Diagnosis migration."""
+
+from uuid import UUID
+
+
+def specimen_key(value: object) -> UUID | None:
+    try:
+        return UUID(str(value))
+    except ValueError:
+        return None
+
+
+def append_specimen_diagnosis(current: str, specimen: dict, text: str, label: str) -> str:
+    name = specimen.get("specimen_name") or " · ".join(
+        str(specimen[field]) for field in ("specimen_type", "anatomical_source") if specimen.get(field)
+    )
+    heading = f"Specimen {label}" + (f" — {name}" if name else "")
+    separator = "\n\n" if current else ""
+    return f"{current}{separator}{heading}\n{text}"
+```
+
 ## 5. Complete Python working draft models
 
 The selected-case draft accepts incomplete clinical data while validating structure. UUIDs are required even when display labels and findings are empty. Dates retain strict calendar semantics, the raw finalization value retains its original representation, and contribution checks are independent of whether a template definition is installed.
@@ -747,7 +809,8 @@ from uuid import UUID
 from pydantic import AwareDatetime, BeforeValidator, Field, StrictBool, StrictStr, StringConstraints, TypeAdapter
 from pydantic import field_validator, model_validator
 
-from .models import AdministrativeSex, PatientIdentifier, RecordModel
+from .diagnosis import append_specimen_diagnosis, specimen_key
+from .models import REPORT_TEXT, AdministrativeSex, PatientIdentifier, RecordModel
 from .templates import ElementId, OutputMode, TemplateSection
 
 
@@ -779,7 +842,6 @@ class DraftPatient(RecordModel):
 
 
 class DraftSpecimenSections(RecordModel):
-    diagnosis: StrictStr = ""
     gross_description: StrictStr = ""
     microscopic_description: StrictStr = ""
     immunohistochemistry: StrictStr = ""
@@ -810,7 +872,8 @@ class DraftCase(RecordModel):
     specimens: tuple[DraftSpecimen, ...] = ()
 
 
-class DraftCaseSections(RecordModel):
+class DraftReportSections(RecordModel):
+    diagnosis: StrictStr = ""
     clinical_information: StrictStr = ""
     comments: StrictStr = ""
 
@@ -881,9 +944,75 @@ class ReportDraft(RecordModel):
     report_date: CalendarDate | None = None
     signature: StrictStr | None = None
     finalized_at: StrictStr | None = None
-    sections: DraftCaseSections = Field(default_factory=DraftCaseSections)
+    sections: DraftReportSections = Field(default_factory=DraftReportSections)
     template_contributions: tuple[DraftTemplateContribution, ...] = ()
+    diagnosis_review_required: StrictBool = False
     is_example: StrictBool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_specimen_diagnoses(cls, value: object) -> object:
+        if not isinstance(value, dict) or not isinstance(case := value.get("case"), dict):
+            return value
+        specimens = case.get("specimens", ())
+        contributions = value.get("template_contributions", ())
+        sections = value.get("sections", {})
+        if not isinstance(specimens, (tuple, list)) or not isinstance(contributions, (tuple, list)) or not isinstance(sections, dict):
+            return value
+        current = sections.get("diagnosis", "")
+        if not isinstance(current, str):
+            return value
+        migrated_specimens = []
+        segments = {}
+        live_ids = {specimen_key(item.get("id")) for item in specimens if isinstance(item, dict)} - {None}
+        labels = [str(item.get("identifier", "")).strip() for item in specimens if isinstance(item, dict)]
+        changed = False
+        for index, specimen in enumerate(specimens, 1):
+            if isinstance(specimen, dict) and isinstance(local := specimen.get("sections"), dict) and "diagnosis" in local:
+                local = dict(local)
+                legacy = local.pop("diagnosis")
+                if not isinstance(legacy, str):
+                    raise ValueError("legacy specimen Diagnosis must be text")
+                if REPORT_TEXT.validate_python(legacy) is not None:
+                    label = str(specimen.get("identifier", "")).strip()
+                    if not label or labels.count(label) > 1:
+                        label = f"{label} (original position {index})".strip()
+                    current = append_specimen_diagnosis(current, specimen, legacy, label)
+                    original = legacy.encode("utf-16-le", errors="surrogatepass")
+                    offset = (len(current.encode("utf-16-le", errors="surrogatepass")) - len(original)) // 2
+                    segments[specimen_key(specimen.get("id"))] = (offset, original)
+                specimen = {**specimen, "sections": local}
+                changed = True
+            migrated_specimens.append(specimen)
+        migrated_contributions = []
+        for entry in contributions:
+            if isinstance(entry, dict) and entry.get("section") == "diagnosis":
+                owner = entry.get("owner")
+                context = entry.get("context")
+                if (isinstance(owner, dict) and owner.keys() == {"scope", "specimen_id"}
+                        and owner["scope"] == "specimen" and isinstance(context, dict)
+                        and (key := specimen_key(owner["specimen_id"])) in live_ids
+                        and key == specimen_key(context.get("specimen_id"))):
+                    location = entry.get("location")
+                    if isinstance(location, dict) and location.get("kind") == "intact":
+                        location = cls._migrate_diagnosis_location(location, entry.get("inserted_text"), segments.get(key))
+                    entry = {**entry, "owner": {"scope": "report"}, "location": location}
+                    changed = True
+            migrated_contributions.append(entry)
+        if not changed:
+            return value
+        return {**value, "case": {**case, "specimens": migrated_specimens},
+                "sections": {**sections, "diagnosis": current}, "template_contributions": migrated_contributions}
+
+    @staticmethod
+    def _migrate_diagnosis_location(location: dict, inserted: object, segment: tuple[int, bytes] | None) -> dict:
+        existing = DraftIntactLocation.model_validate(location)
+        if segment is not None and isinstance(inserted, str) and inserted:
+            offset, original = segment
+            start, end = existing.start, existing.end
+            if end * 2 <= len(original) and original[start * 2:end * 2] == inserted.encode("utf-16-le", errors="surrogatepass"):
+                return {"kind": "intact", "start": offset + start, "end": offset + end}
+        return {"kind": "changed"}
 
     @field_validator("finalized_at")
     @classmethod
@@ -911,13 +1040,13 @@ class ReportDraft(RecordModel):
             if key in contribution_contexts:
                 raise ValueError("only one contribution per template, section and original specimen is allowed")
             contribution_contexts.add(key)
-            case_wide = contribution.section in DraftCaseSections.model_fields
+            report_wide = contribution.section in DraftReportSections.model_fields
             if isinstance(contribution.owner, DraftReportOwner):
-                if not case_wide:
+                if not report_wide:
                     raise ValueError("report-owned contribution requires a report-wide section")
                 sections = self.sections
             else:
-                if case_wide:
+                if report_wide:
                     raise ValueError("specimen-owned contribution requires a specimen section")
                 specimen = specimens.get(contribution.owner.specimen_id)
                 if specimen is None:
@@ -937,7 +1066,7 @@ class ReportDraft(RecordModel):
                     raise ValueError("intact contribution range must not split a Unicode character") from exc
                 if not inserted or inserted != contribution.inserted_text:
                     raise ValueError("intact contribution range must identify its nonempty inserted text")
-                owner_id = None if case_wide else contribution.owner.specimen_id
+                owner_id = None if report_wide else contribution.owner.specimen_id
                 intact_ranges.setdefault((owner_id, contribution.section), []).append((start, end))
         for ranges in intact_ranges.values():
             end = 0
@@ -955,7 +1084,8 @@ class ReportDraft(RecordModel):
 **Source** [`frontend/src/report.ts`](frontend/src/report.ts#L1)
 
 ```typescript
-export const caseSections = {
+export const reportSections = {
+  diagnosis: "Diagnosis",
   clinical_information: "Clinical information",
   comments: "Comments",
 } as const;
@@ -965,16 +1095,15 @@ export const specimenSections = {
   immunohistochemistry: "Immunohistochemistry",
   special_stains: "Special stains",
   molecular_studies: "Molecular studies",
-  diagnosis: "Diagnosis",
 } as const;
 
-export type CaseSection = keyof typeof caseSections;
+export type ReportSection = keyof typeof reportSections;
 export type SpecimenSection = keyof typeof specimenSections;
 export const optionalFindings = ["immunohistochemistry", "special_stains", "molecular_studies"] as const;
 export type OptionalFinding = typeof optionalFindings[number];
-export type Section = CaseSection | SpecimenSection;
+export type Section = ReportSection | SpecimenSection;
 export type TemplateSection = Exclude<Section, "special_stains" | "molecular_studies">;
-export const sectionNames = { ...caseSections, ...specimenSections };
+export const sectionNames = { ...reportSections, ...specimenSections };
 
 export type TemplateMode = "narrative" | "synoptic";
 export type ChoiceInput = { choices: (string | null)[]; other: string };
@@ -1073,6 +1202,7 @@ export function hasSpecimenFindings(draft: Draft, specimen: Specimen): boolean {
     draft.templateContributions.some(item => item.owner.scope === "specimen" && item.owner.specimenId === specimen.id);
 }
 export type Draft = {
+  diagnosisReviewRequired?: boolean;
   reportId: string;
   patientId: string;
   identifiers: Identifier[];
@@ -1086,7 +1216,7 @@ export type Draft = {
   requestingPhysician?: string;
   dateReceived?: string;
   specimens: Specimen[];
-  sections: Record<CaseSection, string>;
+  sections: Record<ReportSection, string>;
   templateContributions: TemplateContribution[];
   pathologist: string;
   pathologistTitle?: string | null;
@@ -1106,7 +1236,7 @@ export type NewDraft = {
 };
 ```
 
-**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L185)
+**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L190)
 
 ```typescript
 export type ReportSnapshot = {
@@ -1128,14 +1258,14 @@ export type ReportSnapshot = {
   finalized_at?: string | null;
   specimen_findings: ({ specimen_id: string } & Partial<Record<OptionalFinding, string | null>>
     & Record<Exclude<SpecimenSection, OptionalFinding>, string | null>)[];
-} & Record<CaseSection, string | null>;
+} & Record<ReportSection, string | null>;
 ```
 
 **Source** [`frontend/src/draftSerialization.ts`](frontend/src/draftSerialization.ts#L1)
 
 ```typescript
 import type {
-  CaseSection, Draft, Identifier, Specimen, TemplateContribution,
+  ReportSection, Draft, Identifier, Specimen, TemplateContribution,
 } from "./report";
 
 export type SerializedTemplateContribution = Pick<TemplateContribution, "section" | "optional" | "inputs" | "mode" | "location"> & {
@@ -1181,7 +1311,8 @@ export type SerializedReportDraft = {
   report_date: string | null;
   signature: string | null;
   finalized_at: string | null;
-  sections: Record<CaseSection, string>;
+  sections: Record<ReportSection, string>;
+  diagnosis_review_required: boolean;
   template_contributions: SerializedTemplateContribution[];
   is_example: boolean;
 };
@@ -1428,7 +1559,7 @@ export function PatientForm({ patient, close, saved, select }: {
 
 Report creation reuses the registered patient UUID, creates a separate case and report and allocates an initial specimen ID. Added specimens receive a browser-generated UUID whose ownership is checked on save. Saved draft patient snapshots are regenerated from canonical records on retrieval and save. First and optional middle names project into given_names and last name projects into family_name. The original legacy combined given name stays intact. The laboratory identifier is primary, followed by legacy fallback only where applicable. Address, contact data and patient comments are excluded from projections.
 
-**Source** [`frontend/src/draftSerialization.ts`](frontend/src/draftSerialization.ts#L53)
+**Source** [`frontend/src/draftSerialization.ts`](frontend/src/draftSerialization.ts#L54)
 
 ```typescript
 export function serializeDraft(draft: Draft): SerializedReportDraft {
@@ -1452,6 +1583,7 @@ export function serializeDraft(draft: Draft): SerializedReportDraft {
     reporting_pathologist: draft.pathologist, pathologist_title: draft.pathologistTitle ?? null,
     report_date: draft.reportDate || null, signature: draft.signature ?? null, finalized_at: draft.finalizedAt ?? null,
     sections: { ...draft.sections },
+    diagnosis_review_required: draft.diagnosisReviewRequired ?? false,
     template_contributions: draft.templateContributions.map(({ reportId, templateId, templateVersion, owner, context, generatedText, insertedText, ...form }) => ({
       ...structuredClone(form), report_id: reportId, template_id: templateId, template_version: templateVersion,
       owner: owner.scope === "report" ? { scope: "report" } : { scope: "specimen", specimen_id: owner.specimenId },
@@ -1493,6 +1625,7 @@ export function restoreDraft(saved: SerializedReportDraft): Draft {
     pathologist: saved.reporting_pathologist, pathologistTitle: saved.pathologist_title,
     reportDate: saved.report_date, signature: saved.signature, finalizedAt: saved.finalized_at,
     sections: { ...saved.sections },
+    diagnosisReviewRequired: saved.diagnosis_review_required,
     templateContributions: saved.template_contributions.map(({ report_id, template_id, template_version, owner, context, generated_text, inserted_text, ...form }) => ({
       ...structuredClone(form), reportId: report_id, templateId: template_id, templateVersion: template_version,
       owner: owner.scope === "report" ? { scope: "report" } : { scope: "specimen", specimenId: owner.specimen_id },
@@ -1505,7 +1638,7 @@ export function restoreDraft(saved: SerializedReportDraft): Draft {
 }
 ```
 
-**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L151)
+**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L152)
 
 ```typescript
 export function blankSpecimen(id: string, identifier: string): Specimen {
@@ -1513,13 +1646,17 @@ export function blankSpecimen(id: string, identifier: string): Specimen {
     id, identifier, collection_date: "", specimen_name: "", template_specimen_name: null,
     specimen_type: null, anatomical_source: null,
     sections: { gross_description: "", microscopic_description: "", immunohistochemistry: "",
-      special_stains: "", molecular_studies: "", diagnosis: "" },
+      special_stains: "", molecular_studies: "" },
   };
 }
 
 export function changeDraftSpecimen(draft: Draft, specimenId: string, action: "reset" | "remove"): Draft {
+  const specimen = draft.specimens.find(item => item.id === specimenId);
+  if (!specimen) return draft;
   return {
     ...draft,
+    diagnosisReviewRequired: reportTextOrNull(draft.sections.diagnosis) !== null &&
+      (Boolean(draft.diagnosisReviewRequired) || action === "remove" || hasSpecimenFindings(draft, specimen)),
     specimens: action === "remove"
       ? draft.specimens.filter(item => item.id !== specimenId)
       : draft.specimens.map(item => item.id === specimenId
@@ -1536,14 +1673,14 @@ export function emptyDraft(data: NewDraft): Draft {
     givenNames: "", familyName: "", birthDate: "", sex: null,
     caseId: data.case_id, accession: data.accession_number,
     specimens: [blankSpecimen(data.specimen_id, data.specimen_identifier)],
-    sections: { clinical_information: "", comments: "" },
+    sections: { diagnosis: "", clinical_information: "", comments: "" },
     templateContributions: [],
     pathologist: "", example: false,
   };
 }
 ```
 
-**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L206)
+**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L211)
 
 ```typescript
 const omittedIfBlank = (value: string) => value.trim() ? value : null;
@@ -1576,6 +1713,7 @@ export function reportSnapshot(draft: Draft): ReportSnapshot {
       }],
     },
     case_id: draft.caseId,
+    diagnosis: reportTextOrNull(draft.sections.diagnosis),
     clinical_information: reportTextOrNull(draft.sections.clinical_information),
     comments: reportTextOrNull(draft.sections.comments),
     reporting_pathologist: draft.pathologist,
@@ -1590,7 +1728,6 @@ export function reportSnapshot(draft: Draft): ReportSnapshot {
       immunohistochemistry: reportTextOrNull(sections.immunohistochemistry),
       special_stains: reportTextOrNull(sections.special_stains),
       molecular_studies: reportTextOrNull(sections.molecular_studies),
-      diagnosis: reportTextOrNull(sections.diagnosis),
     })),
   };
 }
@@ -1610,6 +1747,7 @@ export function exampleDraft(report: ReportSnapshot): Draft {
     signature: report.signature, finalizedAt: report.finalized_at,
     templateContributions: [],
     sections: {
+      diagnosis: report.diagnosis ?? "",
       clinical_information: report.clinical_information ?? "", comments: report.comments ?? "",
     },
     specimens: selectedCase.specimens.map(specimen => {
@@ -1624,7 +1762,6 @@ export function exampleDraft(report: ReportSnapshot): Draft {
           immunohistochemistry: findings?.immunohistochemistry ?? "",
           special_stains: findings?.special_stains ?? "",
           molecular_studies: findings?.molecular_studies ?? "",
-          diagnosis: findings?.diagnosis ?? "",
         },
       };
     }),
@@ -1640,6 +1777,7 @@ export function exampleDraft(report: ReportSnapshot): Draft {
 from datetime import date
 from uuid import uuid4
 
+from .diagnosis import append_specimen_diagnosis
 from .models import Case, PathologyReport, Patient, PatientIdentifier, Specimen, SpecimenFindings
 from .reporting import render_report
 
@@ -1682,19 +1820,21 @@ def build_example_report() -> PathologyReport:
         patient=patient,
         case_id=case.id,
         reporting_pathologist="Dr. Example",
+        diagnosis=append_specimen_diagnosis(
+            append_specimen_diagnosis("", stomach.model_dump(), "Mild chronic gastritis.", stomach.identifier),
+            duodenum.model_dump(), "Duodenal mucosa without significant histologic abnormality.", duodenum.identifier,
+        ),
         clinical_information="Intermittent upper abdominal discomfort. Mild antral erythema at endoscopy.",
         specimen_findings=(
             SpecimenFindings(
                 specimen_id=stomach.id,
                 gross_description="Two tan tissue fragments.",
                 microscopic_description="Antral mucosa with mild chronic inflammation.",
-                diagnosis="Mild chronic gastritis.",
             ),
             SpecimenFindings(
                 specimen_id=duodenum.id,
                 gross_description="Three pale tissue fragments.",
                 microscopic_description="Duodenal mucosa with preserved villous architecture.",
-                diagnosis="Duodenal mucosa without significant histologic abnormality.",
             ),
         ),
         comments="Synthetic example for an educational prototype.",
@@ -1965,7 +2105,8 @@ def open_example() -> StoredReport:
     draft = ReportDraft.model_validate({
         "id": report.id, "patient": patient, "case": {**case, "specimens": specimens},
         "reporting_pathologist": report.reporting_pathologist, "is_example": True,
-        "sections": {"clinical_information": report.clinical_information or "", "comments": report.comments or ""},
+        "sections": {"diagnosis": report.diagnosis or "", "clinical_information": report.clinical_information or "",
+                     "comments": report.comments or ""},
     })
     return session.example(draft)
 
@@ -2420,7 +2561,9 @@ function templateChoices(summaries: TemplateSummary[], contributions: TemplateCo
   const choices = summaries.map(summary => {
     const saved = contributions.find(item => item.context.specimenId === specimen?.id && item.templateId === summary.id);
     if (saved) savedChoices.add(saved.id);
-    const label = saved && saved.context.catalogName !== specimen?.template_specimen_name
+    const label = summary.section === "diagnosis"
+      ? `${summary.label} (${saved ? "saved for" : "new for"} Specimen ${saved?.context.specimenIdentifier || specimen?.identifier || "(unlabelled)"})`
+      : saved && saved.context.catalogName !== specimen?.template_specimen_name
       ? `${summary.label} (saved for ${saved.context.catalogName})` : summary.label;
     return { key: summary.id, templateId: summary.id, label, saved };
   });
@@ -2805,16 +2948,19 @@ The specimen UUID stays stable across metadata corrections and confirmed relabel
 
 Report or specimen text and the confirmed form commit together. Non-empty automated replacements cannot intersect another intact contribution. Cursor insertion at either edge is valid, and insertion strictly inside another intact contribution is blocked. Manual edits conservatively update the location or mark it changed or deleted. Offsets count JavaScript UTF-16 code units.
 
-**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L291)
+**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L296)
 
 ```typescript
 export function sectionText(draft: Draft, specimenId: string, section: Section): string {
-  if (section in caseSections) return draft.sections[section as CaseSection];
+  if (section in reportSections) return draft.sections[section as ReportSection];
   return draft.specimens.find(item => item.id === specimenId)?.sections[section as SpecimenSection] ?? "";
 }
 
 function writeSection(draft: Draft, specimenId: string, section: Section, value: string): Draft {
-  if (section in caseSections) return { ...draft, sections: { ...draft.sections, [section]: value } };
+  if (section in reportSections) return {
+    ...draft, sections: { ...draft.sections, [section]: value },
+    ...(section === "diagnosis" && reportTextOrNull(value) === null ? { diagnosisReviewRequired: false } : {}),
+  };
   return {
     ...draft, specimens: draft.specimens.map(item => item.id === specimenId
       ? { ...item, sections: { ...item.sections, [section]: value } } : item),
@@ -2903,7 +3049,7 @@ export function commitTemplate(draft: Draft, specimenId: string, section: Sectio
     return { ...item, location: { kind: "intact" as const, start: item.location.start + shift,
       end: item.location.end + shift } };
   });
-  const owner: TemplateOwner = section in caseSections ? { scope: "report" } : { scope: "specimen", specimenId };
+  const owner: TemplateOwner = section in reportSections ? { scope: "report" } : { scope: "specimen", specimenId };
   templateContributions.push({ ...form, id: previous?.id ?? crypto.randomUUID(), reportId: draft.reportId,
     owner: previous?.owner ?? owner, context: previous?.context ?? context, section, location: form.insertedText
     ? { kind: "intact", start: range.start + prefix.length, end: range.start + insert.length }
@@ -2962,7 +3108,7 @@ import { api, errorMessage, post, put } from "./api";
 import {
   administrativeSexLabels, blankSpecimen, changeDraftSpecimen, commitTemplate, laboratoryIdentifierSystem, sectionContributions, sectionNames, sectionText,
   hasSpecimenFindings, normalizedSpecimenName, optionalFindings, primaryPatientIdentifier,
-  specimenIdentityChanged, updateSection,
+  reportTextOrNull, specimenIdentityChanged, updateSection,
   type Draft, type OptionalFinding, type Section, type Specimen, type SpecimenIdentity, type SpecimenName,
 } from "./report";
 import { TemplateDialog, type TemplateSummary } from "./TemplateDialog";
@@ -3094,9 +3240,18 @@ function Metadata({ draft, selected, select, update, add, catalog, onSpecimenAct
   }
 
   function updateSpecimen(fields: Partial<Omit<Specimen, "id" | "sections">>) {
-    update(previous => ({
-      ...previous, specimens: previous.specimens.map(item => item.id === selected?.id ? { ...item, ...fields } : item),
-    }));
+    update(previous => {
+      const current = previous.specimens.find(item => item.id === selected?.id);
+      if (!current) return previous;
+      const next = { ...current, ...fields };
+      const diagnosisAffected = specimenIdentityChanged(current, next) || current.identifier.trim() !== next.identifier.trim();
+      return {
+        ...previous,
+        diagnosisReviewRequired: previous.diagnosisReviewRequired ||
+          (diagnosisAffected && reportTextOrNull(previous.sections.diagnosis) !== null),
+        specimens: previous.specimens.map(item => item === current ? next : item),
+      };
+    });
   }
   return <aside className="metadata" aria-label="Patient and specimen information">
     <section className="panel metadata-panel">
@@ -3238,7 +3393,16 @@ function ReportEditor({ draft, selected, update, onTemplate }: {
     <header className="panel-heading"><span className="section-icon"><Icon name="file" /></span><h2>Report content</h2></header>
     <div className="editor-body">
       <div className="editor-group">
-        {selected && field("diagnosis", true)}
+        {field("diagnosis", true)}
+        <div className="diagnosis-review">
+          <p className="fine-print shared-diagnosis-label" hidden={draft.diagnosisReviewRequired}>Shared across the report</p>
+          <p role="status" className="fine-print" aria-hidden={!draft.diagnosisReviewRequired}>
+            Specimen information has changed. Review the shared diagnosis to ensure it remains accurate.
+          </p>
+          <button type="button" className="button secondary compact"
+            aria-hidden={!draft.diagnosisReviewRequired} disabled={!draft.diagnosisReviewRequired}
+            onClick={() => update(previous => ({ ...previous, diagnosisReviewRequired: false }))}>Acknowledge Diagnosis review</button>
+        </div>
         {field("clinical_information", true)}
       </div>
       {selected && <section className="editor-group"><h3 className="report-group-title">Specimen findings</h3>
@@ -3513,6 +3677,9 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
         <p>{specimenAction.action === "reset"
           ? "Clear this specimen’s findings, optional sections, saved specimen templates and review indication. Its identity, metadata and shared report content and templates will remain."
           : "Remove this specimen, its draft findings, and its specimen-owned template forms. Shared report content, shared template forms, and other specimens will remain."}</p>
+        {draft && reportTextOrNull(draft.sections.diagnosis) !== null &&
+          (specimenAction.action === "remove" || hasSpecimenFindings(draft, actionSpecimen)) &&
+          <p className="fine-print">The shared Diagnosis will remain and may require review.</p>}
       </div>
       <footer className="modal-footer">
         <button type="button" ref={cancelSpecimenAction} className="button secondary" onClick={() => setSpecimenAction(null)}>Cancel</button>
@@ -3814,7 +3981,7 @@ def render_report(report: PathologyReport) -> str:
             lines.append(f"Collection date: {specimen.collection_date.isoformat()}")
         if specimen.fixative_preservation is not None:
             lines.append(f"Fixative / preservation: {specimen.fixative_preservation}")
-    _append_specimen_section(lines, report, findings_by_id, "diagnosis", "Diagnosis")
+    _append_section(lines, "Diagnosis", report.diagnosis)
     _append_section(lines, "Clinical information", report.clinical_information)
     _append_specimen_section(lines, report, findings_by_id, "gross_description", "Gross description")
     _append_specimen_section(lines, report, findings_by_id, "microscopic_description", "Microscopic description")
@@ -3902,8 +4069,9 @@ function ReportDocument({ report, generated, children }: { report: ReportSnapsho
         <Detail label={date ? "Report date" : "Draft generation date"} value={date ?? generated} />
       </dl>
     </div>
-    {selectedCase.specimens.length === 0 && clinical}
-    {selectedCase.specimens.map((specimen, index) => {
+    <ClinicalSection title="Diagnosis" text={report.diagnosis} />
+    {clinical}
+    {selectedCase.specimens.map(specimen => {
       const sections = findings.get(specimen.id);
       return <section key={specimen.id} className="document-specimen">
         <header>
@@ -3912,8 +4080,6 @@ function ReportDocument({ report, generated, children }: { report: ReportSnapsho
           {specimen.collection_date && <p>Collection date: {dateLabel(specimen.collection_date)}</p>}
           {specimen.fixative_preservation && <p>Fixative / preservation: {specimen.fixative_preservation}</p>}
         </header>
-        <ClinicalSection title="Diagnosis" text={sections?.diagnosis} />
-        {index === 0 && clinical}
         <ClinicalSection title="Gross description" text={sections?.gross_description} />
         <ClinicalSection title="Microscopic description" text={sections?.microscopic_description} />
         {optionalFindings.map(section =>
@@ -4127,7 +4293,8 @@ The report owns shared content. Clinical specimen findings identify their specim
 | Comments | comments | sections.comments | sections.comments / comments | string/null | Same policy as Clinical information. |
 | Specimen findings collection | SpecimenFindings and specimen_findings | specimens[].sections / ReportSnapshot.specimen_findings | specimens[].sections / specimen_findings | object / list | D defaults to empty section contents; C collection defaults empty, at most one entry per selected specimen. |
 | Clinical findings link | specimen_id | specimen.id in D, specimen_id in C | owning specimen id / specimen_findings[].specimen_id | UUID | Required whenever C findings entry is present. D association is structural. |
-| Diagnosis | diagnosis | sections.diagnosis | sections.diagnosis / specimen_findings[].diagnosis | string/null | D defaults empty, C null; common narrative policy, user-supplied. |
+| Diagnosis | diagnosis | sections.diagnosis | sections.diagnosis / diagnosis | string/null | D defaults empty, C null. Single report-owned narrative with optional authored specimen headings. |
+| Diagnosis review | diagnosis_review_required | diagnosisReviewRequired | diagnosis_review_required / absent | bool | D defaults false. Specimen events trigger report-level review when shared Diagnosis may be affected. Acknowledgment leaves text unchanged. |
 | Gross description | gross_description | sections.gross_description | sections.gross_description / specimen_findings[].gross_description | string/null | Same narrative policy. |
 | Microscopic description | microscopic_description | sections.microscopic_description | sections.microscopic_description / specimen_findings[].microscopic_description | string/null | Same narrative policy. |
 | Immunohistochemistry | immunohistochemistry | sections.immunohistochemistry | sections.immunohistochemistry / specimen_findings[].immunohistochemistry | string/null | Same narrative policy; optional editor. |
@@ -4261,18 +4428,17 @@ Exact fixture from [tests/fixtures/report_draft.json](tests/fixtures/report_draf
         "specimen_type": "Endoscopic biopsy",
         "anatomical_source": "Gastric antrum",
         "sections": {
-          "diagnosis": "Synthetic diagnosis",
           "gross_description": "  🧪 Synthetic preface.\n\nTwo tissue fragments, as recorded.\n ",
           "microscopic_description": "  α positive ≥ 2+\n\n  • 10 µm\n\t",
           "immunohistochemistry": "Synthetic IHC observation.",
           "special_stains": "Synthetic stain observation.",
           "molecular_studies": "Synthetic molecular observation."
         },
-        "findings_review_required": true,
         "expanded_findings": [
           "immunohistochemistry",
           "special_stains"
-        ]
+        ],
+        "findings_review_required": true
       },
       {
         "id": "00000000-0000-0000-0000-000000000069",
@@ -4284,17 +4450,16 @@ Exact fixture from [tests/fixtures/report_draft.json](tests/fixtures/report_draf
         "specimen_type": null,
         "anatomical_source": null,
         "sections": {
-          "diagnosis": "Synthetic diagnosis B",
           "gross_description": " \t\n",
           "microscopic_description": "",
           "immunohistochemistry": "",
           "special_stains": "",
           "molecular_studies": ""
         },
-        "findings_review_required": false,
         "expanded_findings": [
           "molecular_studies"
-        ]
+        ],
+        "findings_review_required": false
       },
       {
         "id": "00000000-0000-0000-0000-00000000006a",
@@ -4306,15 +4471,14 @@ Exact fixture from [tests/fixtures/report_draft.json](tests/fixtures/report_draf
         "specimen_type": null,
         "anatomical_source": null,
         "sections": {
-          "diagnosis": "",
           "gross_description": "",
           "microscopic_description": "Synthetic microscopy C.",
           "immunohistochemistry": "",
           "special_stains": "",
           "molecular_studies": ""
         },
-        "findings_review_required": false,
-        "expanded_findings": []
+        "expanded_findings": [],
+        "findings_review_required": false
       }
     ]
   },
@@ -4324,6 +4488,7 @@ Exact fixture from [tests/fixtures/report_draft.json](tests/fixtures/report_draf
   "signature": null,
   "finalized_at": null,
   "sections": {
+    "diagnosis": "Specimen A — Gastric antrum biopsy\nSynthetic diagnosis\n\nSpecimen B-02 — Synthetic custom specimen\nSynthetic diagnosis B",
     "clinical_information": "Case-wide synthetic context.",
     "comments": "Synthetic case comments.\n"
   },
@@ -4481,7 +4646,9 @@ Exact fixture from [tests/fixtures/report_draft.json](tests/fixtures/report_draf
         "specimen_type": null,
         "anatomical_source": null
       },
-      "optional": ["observation"],
+      "optional": [
+        "observation"
+      ],
       "inputs": {
         "observation": "Synthetic original comment."
       },
@@ -4493,6 +4660,7 @@ Exact fixture from [tests/fixtures/report_draft.json](tests/fixtures/report_draf
       }
     }
   ],
+  "diagnosis_review_required": false,
   "is_example": false
 }
 ```
@@ -4568,6 +4736,7 @@ Derived by running the current TypeScript `restoreDraft` and `reportSnapshot`, t
   "reporting_pathologist": "Dr. Example",
   "pathologist_title": "Synthetic consultant",
   "report_date": "2026-01-19",
+  "diagnosis": "Specimen A — Gastric antrum biopsy\nSynthetic diagnosis\n\nSpecimen B-02 — Synthetic custom specimen\nSynthetic diagnosis B",
   "clinical_information": "Case-wide synthetic context.",
   "specimen_findings": [
     {
@@ -4576,8 +4745,7 @@ Derived by running the current TypeScript `restoreDraft` and `reportSnapshot`, t
       "microscopic_description": "  α positive ≥ 2+\n\n  • 10 µm\n\t",
       "immunohistochemistry": "Synthetic IHC observation.",
       "special_stains": "Synthetic stain observation.",
-      "molecular_studies": "Synthetic molecular observation.",
-      "diagnosis": "Synthetic diagnosis"
+      "molecular_studies": "Synthetic molecular observation."
     },
     {
       "specimen_id": "00000000-0000-0000-0000-000000000069",
@@ -4585,8 +4753,7 @@ Derived by running the current TypeScript `restoreDraft` and `reportSnapshot`, t
       "microscopic_description": null,
       "immunohistochemistry": null,
       "special_stains": null,
-      "molecular_studies": null,
-      "diagnosis": "Synthetic diagnosis B"
+      "molecular_studies": null
     },
     {
       "specimen_id": "00000000-0000-0000-0000-00000000006a",
@@ -4594,8 +4761,7 @@ Derived by running the current TypeScript `restoreDraft` and `reportSnapshot`, t
       "microscopic_description": "Synthetic microscopy C.",
       "immunohistochemistry": null,
       "special_stains": null,
-      "molecular_studies": null,
-      "diagnosis": null
+      "molecular_studies": null
     }
   ],
   "comments": "Synthetic case comments.\n",
@@ -4605,6 +4771,15 @@ Derived by running the current TypeScript `restoreDraft` and `reportSnapshot`, t
 ```
 
 ## 17. Data integrity rules and verification
+
+Diagnosis, Clinical information and Comments share report ownership. Gross description, Microscopic description, IHC, Special stains and Molecular studies are specimen-owned. Template applicability remains specimen-aware. A shared Diagnosis contribution keeps its original specimen UUID, saved form, template version and range. Its range shares the same overlap domain as all other Diagnosis contributions.
+
+Clinical and draft validators convert legacy per-specimen diagnoses on ingress. Existing shared narrative stays first. Nonblank specimen text is appended verbatim in specimen order under the original label and available name or type and site. Duplicate or blank draft labels receive an original position qualifier. Report-level legacy diagnostic summaries keep their existing Comments migration. For specimen-owned Diagnosis forms, the draft validator changes ownership and adds the original text's UTF-16 position to exact local ranges. Unverified positions are marked changed. Other saved form data stays intact. The browser restores the canonical response from the draft API.
+
+Specimen reset and removal preserve shared Diagnosis and report-owned templates. Removal with nonblank shared Diagnosis, meaningful identification changes and reset that clears supporting content can mark Diagnosis for review. The indication survives save and undo and never becomes clinical text. Date received stays associated with the case. Specimen-level receipt dates and structured or multi-section diagnostic generation remain possible future extensions.
+
+Future report lifecycle design distinguishes editable drafts, finalized reports, amendments in progress and amended finalized reports. Finalized content remains recoverable through repeated amendments. Completion, signing and release rules, including unresolved review handling, remain deferred.
+
 
 | Work package | Verified contract and evidence |
 | --- | --- |
@@ -4635,6 +4810,8 @@ Severity indicates current integrity impact. Category A would block conceptual d
 | D-03 | D / low | Frontend restore expects a server-validated DTO; client-side checks cover only selected malformed fields. Direct callers must run structural API validation first. | [draftSerialization.ts](frontend/src/draftSerialization.ts#L85), [api.py](pathodesk/api.py#L167) | Confirmed interface precondition. Consider runtime client schemas when a real import/restore path is approved. | No. |
 
 ## 19. Regression testing
+
+Report-wide Diagnosis refactor baseline: 65 Python and 98 Playwright tests, with the production build passing. Final verification: 68 Python, 100 Playwright and 10 local narrative tests passed. TypeScript, Vite and Git whitespace checks passed. The installed catalog had no Diagnosis definitions, so the browser Diagnosis test adapted an existing definition through test-only interception. The earlier patient-centered and Work Package 6 results below remain historical.
 
 Patient-centered package verification used the commands below. The baseline was 61 Python and 96 Playwright tests, with the production build passing. The final implementation passed 65 Python, 98 Playwright and 10 local narrative tests plus the TypeScript/Vite build. The typography regression now reopens the same saved report after reload to compare the same registered identity. The following table preserves the preceding Work Package 6 results.
 

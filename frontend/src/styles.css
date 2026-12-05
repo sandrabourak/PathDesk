@@ -248,6 +248,14 @@ h1 { font-size: var(--size-title); font-weight: var(--weight-bold); }
   border-radius: var(--radius-control);
   background: var(--pink-surface);
 }
+.diagnosis-review { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; }
+.diagnosis-review p { grid-area: 1 / 1; }
+.diagnosis-review button { grid-area: 1 / 2; justify-self: start; }
+.diagnosis-review [aria-hidden="true"] { visibility: hidden; }
+@media (max-width: 640px) {
+  .diagnosis-review { grid-template-columns: minmax(0, 1fr); }
+  .diagnosis-review button { grid-area: 2 / 1; }
+}
 .welcome { padding: var(--space-8) var(--space-6); text-align: center; }
 .welcome-icon { width: 52px; height: 52px; margin: 0 auto 15px; }
 .welcome h2 { font-size: var(--size-card); margin-bottom: 5px; }

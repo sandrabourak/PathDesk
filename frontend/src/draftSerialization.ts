@@ -1,5 +1,5 @@
 import type {
-  CaseSection, Draft, Identifier, Specimen, TemplateContribution,
+  ReportSection, Draft, Identifier, Specimen, TemplateContribution,
 } from "./report";
 
 export type SerializedTemplateContribution = Pick<TemplateContribution, "section" | "optional" | "inputs" | "mode" | "location"> & {
@@ -45,7 +45,8 @@ export type SerializedReportDraft = {
   report_date: string | null;
   signature: string | null;
   finalized_at: string | null;
-  sections: Record<CaseSection, string>;
+  sections: Record<ReportSection, string>;
+  diagnosis_review_required: boolean;
   template_contributions: SerializedTemplateContribution[];
   is_example: boolean;
 };
@@ -71,6 +72,7 @@ export function serializeDraft(draft: Draft): SerializedReportDraft {
     reporting_pathologist: draft.pathologist, pathologist_title: draft.pathologistTitle ?? null,
     report_date: draft.reportDate || null, signature: draft.signature ?? null, finalized_at: draft.finalizedAt ?? null,
     sections: { ...draft.sections },
+    diagnosis_review_required: draft.diagnosisReviewRequired ?? false,
     template_contributions: draft.templateContributions.map(({ reportId, templateId, templateVersion, owner, context, generatedText, insertedText, ...form }) => ({
       ...structuredClone(form), report_id: reportId, template_id: templateId, template_version: templateVersion,
       owner: owner.scope === "report" ? { scope: "report" } : { scope: "specimen", specimen_id: owner.specimenId },
@@ -112,6 +114,7 @@ export function restoreDraft(saved: SerializedReportDraft): Draft {
     pathologist: saved.reporting_pathologist, pathologistTitle: saved.pathologist_title,
     reportDate: saved.report_date, signature: saved.signature, finalizedAt: saved.finalized_at,
     sections: { ...saved.sections },
+    diagnosisReviewRequired: saved.diagnosis_review_required,
     templateContributions: saved.template_contributions.map(({ report_id, template_id, template_version, owner, context, generated_text, inserted_text, ...form }) => ({
       ...structuredClone(form), reportId: report_id, templateId: template_id, templateVersion: template_version,
       owner: owner.scope === "report" ? { scope: "report" } : { scope: "specimen", specimenId: owner.specimen_id },

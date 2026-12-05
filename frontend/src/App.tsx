@@ -3,7 +3,7 @@ import { api, errorMessage, post, put } from "./api";
 import {
   administrativeSexLabels, blankSpecimen, changeDraftSpecimen, commitTemplate, laboratoryIdentifierSystem, sectionContributions, sectionNames, sectionText,
   hasSpecimenFindings, normalizedSpecimenName, optionalFindings, primaryPatientIdentifier,
-  specimenIdentityChanged, updateSection,
+  reportTextOrNull, specimenIdentityChanged, updateSection,
   type Draft, type OptionalFinding, type Section, type Specimen, type SpecimenIdentity, type SpecimenName,
 } from "./report";
 import { TemplateDialog, type TemplateSummary } from "./TemplateDialog";
@@ -135,9 +135,18 @@ function Metadata({ draft, selected, select, update, add, catalog, onSpecimenAct
   }
 
   function updateSpecimen(fields: Partial<Omit<Specimen, "id" | "sections">>) {
-    update(previous => ({
-      ...previous, specimens: previous.specimens.map(item => item.id === selected?.id ? { ...item, ...fields } : item),
-    }));
+    update(previous => {
+      const current = previous.specimens.find(item => item.id === selected?.id);
+      if (!current) return previous;
+      const next = { ...current, ...fields };
+      const diagnosisAffected = specimenIdentityChanged(current, next) || current.identifier.trim() !== next.identifier.trim();
+      return {
+        ...previous,
+        diagnosisReviewRequired: previous.diagnosisReviewRequired ||
+          (diagnosisAffected && reportTextOrNull(previous.sections.diagnosis) !== null),
+        specimens: previous.specimens.map(item => item === current ? next : item),
+      };
+    });
   }
   return <aside className="metadata" aria-label="Patient and specimen information">
     <section className="panel metadata-panel">
@@ -279,7 +288,16 @@ function ReportEditor({ draft, selected, update, onTemplate }: {
     <header className="panel-heading"><span className="section-icon"><Icon name="file" /></span><h2>Report content</h2></header>
     <div className="editor-body">
       <div className="editor-group">
-        {selected && field("diagnosis", true)}
+        {field("diagnosis", true)}
+        <div className="diagnosis-review">
+          <p className="fine-print shared-diagnosis-label" hidden={draft.diagnosisReviewRequired}>Shared across the report</p>
+          <p role="status" className="fine-print" aria-hidden={!draft.diagnosisReviewRequired}>
+            Specimen information has changed. Review the shared diagnosis to ensure it remains accurate.
+          </p>
+          <button type="button" className="button secondary compact"
+            aria-hidden={!draft.diagnosisReviewRequired} disabled={!draft.diagnosisReviewRequired}
+            onClick={() => update(previous => ({ ...previous, diagnosisReviewRequired: false }))}>Acknowledge Diagnosis review</button>
+        </div>
         {field("clinical_information", true)}
       </div>
       {selected && <section className="editor-group"><h3 className="report-group-title">Specimen findings</h3>
@@ -554,6 +572,9 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
         <p>{specimenAction.action === "reset"
           ? "Clear this specimen’s findings, optional sections, saved specimen templates and review indication. Its identity, metadata and shared report content and templates will remain."
           : "Remove this specimen, its draft findings, and its specimen-owned template forms. Shared report content, shared template forms, and other specimens will remain."}</p>
+        {draft && reportTextOrNull(draft.sections.diagnosis) !== null &&
+          (specimenAction.action === "remove" || hasSpecimenFindings(draft, actionSpecimen)) &&
+          <p className="fine-print">The shared Diagnosis will remain and may require review.</p>}
       </div>
       <footer className="modal-footer">
         <button type="button" ref={cancelSpecimenAction} className="button secondary" onClick={() => setSpecimenAction(null)}>Cancel</button>

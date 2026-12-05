@@ -65,6 +65,8 @@ The report editor uses explicit `applicability.specimen_names` associations. Eac
 
 Templates for clinical history and clinical findings both resolve to the case-level `clinical_information` section. Definitions using either former section key are normalized at validation without changing their fields or narrative rules.
 
+Diagnosis templates still match the selected specimen and its catalog context. Accepted text belongs to the report-wide Diagnosis field, while each saved contribution keeps its original specimen UUID, form, version and text range. The same template can be used for different applicable specimens, with separate form instances and non-overlapping ranges. Future diagnosis-based workflows may produce independently tracked Diagnosis, Microscopic description, Immunohistochemistry or other section contributions from one confirmation. Each statement must reflect an explicitly supplied or confirmed finding. Multi-section generation remains deferred.
+
 The G085 narrative rules combine related measurements or assessments when the necessary selections are supplied. Partial selections use shorter patterns. Narrative wording is reviewed separately from the clinical fields and synoptic output.
 
 These G085 drafts are educational and clinically unvalidated. New definitions can use the existing component types by adding a JSON file to `templates/`. Applicability uses exact labels, conditions use equality, and the renderer uses English list punctuation. The engine checks references and values. Authors remain responsible for ensuring that any literal clinical wording in a sentence is supported by its selected values.

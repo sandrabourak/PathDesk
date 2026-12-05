@@ -156,11 +156,11 @@ test("serialized reports preserve identity, name components and narrative conten
   for (const section of sections) {
     draft = updateSection(draft, "a", section, multiline);
     const snapshot = reportSnapshot(draft);
-    expect(section in snapshot ? snapshot[section as "clinical_information" | "comments"]
+    expect(section in snapshot ? snapshot[section as "diagnosis" | "clinical_information" | "comments"]
       : snapshot.specimen_findings[0][section as keyof typeof snapshot.specimen_findings[0]]).toBe(multiline);
     const blank = updateSection(draft, "a", section, whitespace);
     const blankSnapshot = reportSnapshot(blank);
-    expect(section in blankSnapshot ? blankSnapshot[section as "clinical_information" | "comments"]
+    expect(section in blankSnapshot ? blankSnapshot[section as "diagnosis" | "clinical_information" | "comments"]
       : blankSnapshot.specimen_findings[0][section as keyof typeof blankSnapshot.specimen_findings[0]]).toBeNull();
     expect(section in blank.sections ? blank.sections[section as keyof typeof blank.sections]
       : blank.specimens[0].sections[section as keyof typeof blank.specimens[0]["sections"]]).toBe(whitespace);
