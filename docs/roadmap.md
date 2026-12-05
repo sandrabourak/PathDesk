@@ -15,6 +15,18 @@ The six pre-database work packages and the patient-centered refactoring prepare 
 | 6. Identity, access, and report lifecycle | Add authentication, backend authorization, report completion and amendment, protected change history and deletion workflows. Plan development-only Superadmin access with production exclusion. | Marking a report done creates a recoverable clinical version. Amendments and restoration preserve history. Clinical authority stays separate from technical administration. |
 | 7. Interoperability and deployment | Validate FHIR mapping against the chosen MII profile. Prepare secure laboratory-hosted and external-server deployment, including encrypted connections, protected storage and auditing, and backup restoration. | Synthetic reports pass the agreed profile validation. A deployment exercise verifies access controls, report integrity and backup restoration before use with clinical data. |
 
+## Phase 7 · Database development roadmap
+
+The phase and step labels below track database design within the project roadmap. The milestone numbers above track application delivery.
+
+| Step | Scope | Status |
+| --- | --- | --- |
+| 1 | Define what information needs to be stored | Completed |
+| 2 | Define entities and their relationships | Completed |
+| 3 | Design tables and columns | Next |
+
+The [approved conceptual ERD](database-erd.md) records the entities, relationships and snapshot boundaries for Step 3. Database implementation requires separate approval.
+
 ## Architecture and tooling
 
 - Diagnosis is report-wide and retains specimen context on confirmed diagnostic template contributions. Future multi-section generation may create several independent contributions from one confirmed interaction. Date received stays case-level while specimen receipt dates remain a possible extension.
@@ -29,12 +41,12 @@ The six pre-database work packages and the patient-centered refactoring prepare 
 
 ## Open decisions
 
-The pre-database verification is recorded in the [database design context](../DATABASE_DESIGN_CONTEXT.md). Conceptual design and any persistence technology choice require a separate step.
+The [database design context](../DATABASE_DESIGN_CONTEXT.md) records pre-database verification. Logical schema design and persistence technology selection remain open.
 
 | Resolve by | Decision |
 | --- | --- |
-| Milestone 5 | Decide report cardinality, laboratory accession scope, identifier uniqueness, matching and mandatory identifier rules, and how to represent referring organizations. Design lease ownership and recovery, independent demographic updates, and exact persistence boundaries. Review demographics, cross-specimen diagnoses, partial dates and locale needs. |
-| Milestone 6 | Define clinical completion and authorization, roles, allowed signers, administrator correction boundaries, external clinician access, audited lock release, and development Superadmin provisioning and production exclusion. Decide what enters the completed snapshot and define retention and deletion policies. |
+| Milestone 5 | Design enforcement of the approved cardinalities and ownership, laboratory accession scope, identifier uniqueness, matching and mandatory identifier rules, and the physical representation of referring organizations and historical snapshots. Design lease ownership and recovery, independent demographic updates, and exact persistence boundaries. Review demographics, partial dates and locale needs. |
+| Milestone 6 | Define clinical completion and authorization, roles, allowed signers, administrator correction boundaries, external clinician access, audited lock release, and development Superadmin provisioning and production exclusion. Define issuance, retention and deletion policies. |
 | Milestone 7 | Confirm the target MII profile and version, exchange workflow, and deployment ownership. |
 
 The specification has no direct contradiction. Two areas need explicit rules. Administrative corrections must respect the integrity of signed content, including any identifying fields included in a signed snapshot. Deletion requests must be reconciled with retention of signed versions and audit events before any permanent removal is implemented.
