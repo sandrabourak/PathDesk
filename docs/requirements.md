@@ -54,6 +54,8 @@ This is the authoritative requirements reference. Stable identifiers refer to re
 
 The [conceptual ERD](database-erd.md) records the approved architecture for durable persistence.
 
+The [logical data dictionary](database-data-dictionary.md) documents proposed storage for canonical records, lossless working drafts, immutable completed snapshots and embedded template contributions. The approved ERD decisions govern the proposal. Formal keys, physical representations and implementation remain separate steps.
+
 - **ERD-01 · Approved.** Each case has exactly one permanent report, and each report belongs to exactly one case. A report can cover multiple specimens and retain multiple completed clinical versions. Amendments reuse the permanent report identity.
 - **ERD-02 · Approved.** Each report has zero or one active working draft and at most one authorized editing session. Apply LOCK-01 to expiration, lost connections, abandoned sessions, audited forced release and stale submissions.
 - **ERD-03 · Approved.** Preserve completed clinical content and the relevant patient, identifier, case and specimen information as it appeared at completion. Later corrections and amendments preserve prior completed versions. Physical snapshot representation remains open.

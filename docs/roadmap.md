@@ -23,9 +23,10 @@ The phase and step labels below track database design within the project roadmap
 | --- | --- | --- |
 | 1 | Define what information needs to be stored | Completed |
 | 2 | Define entities and their relationships | Completed |
-| 3 | Design tables and columns | Next |
+| 3 | Design tables and columns | Completed |
+| 4 | Define primary and foreign keys | Next |
 
-The [approved conceptual ERD](database-erd.md) records the entities, relationships and snapshot boundaries for Step 3. Database implementation requires separate approval.
+The [approved conceptual ERD](database-erd.md) records entities, relationships and snapshot boundaries. The [logical data dictionary](database-data-dictionary.md) documents the proposed tables, columns and preliminary key candidates for Step 4. Database implementation requires separate approval.
 
 ## Architecture and tooling
 

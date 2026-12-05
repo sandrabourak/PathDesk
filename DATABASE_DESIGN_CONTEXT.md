@@ -2,7 +2,7 @@
 
 The source excerpts and verified examples below describe the current prototype. For conceptual design, the subsequent [architectural requirements](docs/requirements.md) establish the independent laboratory setting, multi-authority identifiers, the completion boundary for clinical versions, exclusive report editing, hybrid storage preference, and deferred security and development access. Use those decisions alongside this inventory. The fictional hospital letterhead and legacy identifier fallback remain prototype defaults. Registry-backed reports prefer the new laboratory identifier.
 
-The [approved conceptual ERD](docs/database-erd.md) defines durable relationships, canonical ownership and historical snapshot boundaries. This inventory documents the temporary prototype contracts. Logical design of tables and columns is next.
+The [approved conceptual ERD](docs/database-erd.md) defines durable relationships, canonical ownership and historical snapshot boundaries. The [logical data dictionary](docs/database-data-dictionary.md) records proposed tables and columns. This inventory documents the temporary prototype contracts.
 
 ## 1. Current project status
 
