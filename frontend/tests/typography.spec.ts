@@ -109,6 +109,7 @@ test("reading size updates and persists without changing report text or print ty
   const diagnosis = page.getByLabel("Diagnosis", { exact: true });
   const previewButton = page.getByRole("button", { name: "Preview report" });
   const preview = page.getByRole("dialog", { name: "Report preview" }).locator(".report-preview");
+  const patientIdentifier = await page.getByLabel("Patient identifier").inputValue();
   await expect(diagnosis).toHaveCSS("font-size", "16px");
   await expect(diagnosis).toHaveCSS("font-weight", "400");
   await expect(gross).toHaveCSS("font-size", "16px");
@@ -126,7 +127,13 @@ test("reading size updates and persists without changing report text or print ty
     await expect(diagnosis).toHaveCSS("font-size", `${pixels}px`);
   }
   await page.reload();
-  await page.getByRole("button", { name: "Open synthetic example" }).click();
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "Patients" }).click();
+  const search = page.getByLabel("Search patients");
+  await search.fill(patientIdentifier);
+  await search.press("Enter");
+  await page.getByRole("listitem").filter({ hasText: patientIdentifier })
+    .getByRole("button", { name: "Synthetic Patient One", exact: true }).click();
+  await page.getByRole("button", { name: "Open report SYN-2026-001" }).click();
   await expect(gross).toHaveCSS("font-size", "22px");
   await previewButton.click();
   await expect(preview).toHaveCSS("font-size", "14.6667px");

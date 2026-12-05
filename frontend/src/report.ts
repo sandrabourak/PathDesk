@@ -57,8 +57,11 @@ export type TemplateCommit = {
 
 export type Identifier = { system: string; value: string };
 const hospitalIdentifierSystem = "https://pathodesk.example/mrn";
+export const laboratoryIdentifierSystem = "https://pathodesk.example/laboratory-patient";
 
 function primaryIdentifierIndex(identifiers: Identifier[]): number {
+  const laboratory = identifiers.findIndex(item => item.system === laboratoryIdentifierSystem);
+  if (laboratory >= 0) return laboratory;
   const preferred = identifiers.findIndex(item => item.system === hospitalIdentifierSystem);
   return preferred >= 0 ? preferred : 0;
 }

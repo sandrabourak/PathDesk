@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { api, errorMessage, post } from "./api";
+import { api, errorMessage, post, put } from "./api";
 import {
-  administrativeSexLabels, blankSpecimen, changeDraftSpecimen, commitTemplate, emptyDraft, exampleDraft, sectionContributions, sectionNames, sectionText,
+  administrativeSexLabels, blankSpecimen, changeDraftSpecimen, commitTemplate, laboratoryIdentifierSystem, sectionContributions, sectionNames, sectionText,
   hasSpecimenFindings, normalizedSpecimenName, optionalFindings, primaryPatientIdentifier,
-  specimenIdentityChanged, updatePrimaryPatientIdentifier, updateSection,
-  type Draft, type NewDraft, type OptionalFinding, type Section, type Specimen, type SpecimenIdentity, type SpecimenName,
+  specimenIdentityChanged, updateSection,
+  type Draft, type OptionalFinding, type Section, type Specimen, type SpecimenIdentity, type SpecimenName,
 } from "./report";
 import { TemplateDialog, type TemplateSummary } from "./TemplateDialog";
 import { SearchableField, SpecimenNameField } from "./SpecimenNameField";
@@ -12,8 +12,10 @@ import { SpecimenList, specimenLabel, type SpecimenAction } from "./SpecimenList
 import { ErrorText, Field, Icon, Modal } from "./ui";
 import { Logo } from "./Logo";
 import { ReportPreview } from "./ReportPreview";
+import { restoreDraft, serializeDraft } from "./draftSerialization";
+import { PatientForm, PatientRecordView, PatientSearch, patientName, type PatientRecord, type ReportSummary, type StoredReport } from "./Patients";
 
-type EditorModal = "new" | "specimen" | "preview" | "library" | "settings" | null;
+type EditorModal = "new" | "register" | "editPatient" | "specimen" | "preview" | "library" | "settings" | null;
 const readingSizes = ["compact", "comfortable", "large", "extra-large"] as const;
 type ReadingSize = typeof readingSizes[number];
 const readingSizeKey = "pathodesk.report-reading-size";
@@ -39,18 +41,19 @@ function initialReadingSize(): ReadingSize {
 }
 type DraftEditor = (edit: (draft: Draft) => Draft) => void;
 
-function NewReport({ close, create, pending, error }: {
-  close: () => void; create: (data: object) => void; pending: boolean; error: string;
+function NewReport({ close, create, pending, error, patient }: {
+  close: () => void; create: (data: object) => void; pending: boolean; error: string; patient: PatientRecord;
 }) {
+  const requestId = useRef(crypto.randomUUID());
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    create(Object.fromEntries(new FormData(event.currentTarget)));
+    if (!pending) create({ ...Object.fromEntries(new FormData(event.currentTarget)),
+      patient_id: patient.id, request_id: requestId.current });
   }
-  return <Modal title="New report" subtitle="Enter identifiers for a synthetic case." close={close} size="small-modal">
+  return <Modal title="New report" subtitle={patientName(patient)} close={close} size="small-modal">
     <form onSubmit={submit}>
       <div className="modal-scroll form-stack">
-        <Field label="Patient identifier"><input autoFocus name="patient_identifier" autoComplete="off" required /></Field>
-        <Field label="Case identifier or accession number"><input name="accession_number" autoComplete="off" required /></Field>
+        <Field label="Case identifier or accession number"><input autoFocus name="accession_number" autoComplete="off" required /></Field>
         <Field label="Initial specimen identifier"><input name="specimen_identifier" autoComplete="off" required /></Field>
         <ErrorText message={error} />
       </div>
@@ -115,10 +118,11 @@ function TemplateLibrary({ close }: { close: () => void }) {
   </Modal>;
 }
 
-function Metadata({ draft, selected, select, update, add, catalog, onSpecimenAction }: {
+function Metadata({ draft, selected, select, update, add, catalog, onSpecimenAction, openPatient }: {
   draft: Draft; selected?: Specimen; select: (id: string) => void; update: DraftEditor; add: () => void;
   onSpecimenAction: (id: string, action: SpecimenAction) => void;
   catalog: SpecimenName[];
+  openPatient?: () => void;
 }) {
   function changeIdentity(identity: SpecimenIdentity) {
     if (!selected) return;
@@ -139,30 +143,20 @@ function Metadata({ draft, selected, select, update, add, catalog, onSpecimenAct
     <section className="panel metadata-panel">
       <header className="panel-heading"><span className="section-icon"><Icon name="user" /></span><h2>Patient information</h2></header>
       <div className="form-stack">
-        <Field label="Patient identifier"><input value={primaryPatientIdentifier(draft)?.value ?? ""} onChange={event =>
-          update(previous => updatePrimaryPatientIdentifier(previous, event.target.value))} /></Field>
+        <Field label="Patient identifier"><input readOnly value={primaryPatientIdentifier(draft)?.value ?? ""} /></Field>
+        <Field label="Full patient name"><input readOnly value={[draft.givenNames, draft.familyName].filter(Boolean).join(" ")} /></Field>
         <div className="field-pair">
-          <Field label="First name"><input value={draft.givenNames}
-            onChange={event => update(previous => ({ ...previous, givenNames: event.target.value }))} /></Field>
-          <Field label="Last name"><input value={draft.familyName}
-            onChange={event => update(previous => ({ ...previous, familyName: event.target.value }))} /></Field>
+          <Field label="Date of birth"><input readOnly type="date" value={draft.birthDate} /></Field>
+          <Field label="Sex (administrative)"><input readOnly value={draft.sex ? administrativeSexLabels[draft.sex] : ""} /></Field>
         </div>
-        <div className="field-pair">
-          <Field label="Date of birth"><input type="date" value={draft.birthDate}
-            onChange={event => update(previous => ({ ...previous, birthDate: event.target.value }))} /></Field>
-          <Field label="Sex (administrative)"><select value={draft.sex ?? ""}
-            onChange={event => update(previous => ({ ...previous,
-              sex: event.target.value ? event.target.value as keyof typeof administrativeSexLabels : null,
-            }))}>
-            <option value="">Select</option>
-            {Object.entries(administrativeSexLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select></Field>
-        </div>
+        {openPatient && <button type="button" className="button secondary" onClick={openPatient}>Open patient record</button>}
       </div>
     </section>
     <section className="panel metadata-panel">
       <header className="panel-heading"><h2>Case information</h2></header>
       <div className="form-stack">
+        <Field label="Accession number"><input value={draft.accession}
+          onChange={event => update(previous => ({ ...previous, accession: event.target.value }))} /></Field>
         <Field label="Requesting service"><input list="requesting-services" autoComplete="off"
           value={draft.requestingService ?? ""}
           onChange={event => update(previous => ({ ...previous, requestingService: event.target.value }))} /></Field>
@@ -306,6 +300,11 @@ function ReportEditor({ draft, selected, update, onTemplate }: {
 export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {}) {
   const [readingSize, setReadingSize] = useState(initialReadingSize);
   const [draft, setDraft] = useState<Draft | null>(initialDraft);
+  const [view, setView] = useState<"reports" | "search" | "patient">("reports");
+  const [patient, setPatient] = useState<PatientRecord>();
+  const [reports, setReports] = useState<ReportSummary[]>([]);
+  const [revision, setRevision] = useState<number>();
+  const [savedNotice, setSavedNotice] = useState(false);
   const [selectedId, setSelectedId] = useState(initialDraft?.specimens[0]?.id ?? "");
   const [dirty, setDirty] = useState(false);
   const [modal, setModal] = useState<EditorModal>(null);
@@ -313,7 +312,7 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [catalog, setCatalog] = useState<SpecimenName[]>([]);
-  const [createRequest, setCreateRequest] = useState<AbortController | null>(null);
+  const activeRequest = useRef(false);
   const [specimenAction, setSpecimenAction] = useState<{ id: string; action: SpecimenAction } | null>(null);
   const [removal, setRemoval] = useState<{ draft: Draft; selectedId: string; dirty: boolean } | null>(null);
   const cancelSpecimenAction = useRef<HTMLButtonElement>(null);
@@ -351,11 +350,7 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
   }, [dirty]);
 
   function close() {
-    if (createRequest) {
-      createRequest.abort();
-      setBusy(false);
-      setCreateRequest(null);
-    }
+    if (activeRequest.current) return;
     setModal(null);
     setError("");
   }
@@ -364,41 +359,81 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
     return !dirty || window.confirm("Discard the current unsaved draft? It is only stored in this session.");
   }
 
-  function openDraft(next: Draft, modified: boolean) {
+  function openDraft(record: StoredReport) {
+    const next = restoreDraft(record.draft);
     setRemoval(null);
     setDraft(next);
     setSelectedId(next.specimens[0]?.id ?? "");
-    setDirty(modified);
+    setRevision(record.revision);
+    setDirty(false);
+    setSavedNotice(false);
+    setView("reports");
     setModal(null);
   }
 
-  async function create(data: object) {
-    if (!allowReplacement()) return;
-    const controller = new AbortController();
-    setCreateRequest(controller);
+  async function perform(action: () => Promise<void>) {
+    if (activeRequest.current) return;
+    activeRequest.current = true;
     setBusy(true);
     setError("");
     try {
-      const identifiers = await post<NewDraft>("/reports/drafts", data, controller.signal);
-      if (!controller.signal.aborted) openDraft(emptyDraft(identifiers), true);
-    } catch (error) {
-      if (!controller.signal.aborted) setError(errorMessage(error));
-    } finally {
-      if (!controller.signal.aborted) { setBusy(false); setCreateRequest(null); }
-    }
-  }
-
-  async function openExample() {
-    if (!allowReplacement()) return;
-    setBusy(true);
-    setError("");
-    try {
-      openDraft(exampleDraft(await api<Parameters<typeof exampleDraft>[0]>("/reports/example")), false);
+      await action();
     } catch (error) {
       setError(errorMessage(error));
     } finally {
+      activeRequest.current = false;
       setBusy(false);
     }
+  }
+
+  function create(data: object) {
+    if (!activeRequest.current && allowReplacement())
+      void perform(async () => openDraft(await post<StoredReport>("/reports/drafts", data)));
+  }
+
+  function openExample() {
+    if (!activeRequest.current && allowReplacement())
+      void perform(async () => openDraft(await post<StoredReport>("/reports/example", {})));
+  }
+
+  function openPatient(id: string) {
+    setModal(null);
+    void perform(async () => {
+      const [record, linkedReports] = await Promise.all([
+        api<PatientRecord>(`/patients/${id}`), api<ReportSummary[]>(`/patients/${id}/reports`),
+      ]);
+      function refresh(current: Draft): Draft {
+        return current.patientId !== record.id ? current : {
+          ...current, givenNames: [record.first_name, record.middle_names].filter(part => part?.trim()).join(" "),
+          familyName: record.last_name, birthDate: record.birth_date, sex: record.administrative_gender,
+          identifiers: [{ system: laboratoryIdentifierSystem, value: record.laboratory_identifier }, ...record.external_identifiers],
+        };
+      }
+      setDraft(current => current && refresh(current));
+      setRemoval(current => current && { ...current, draft: refresh(current.draft) });
+      setPatient(record);
+      setReports(linkedReports);
+      setView("patient");
+    });
+  }
+
+  function openReport(id: string) {
+    if (draft?.reportId === id) { setView("reports"); return; }
+    if (!activeRequest.current && allowReplacement())
+      void perform(async () => openDraft(await api<StoredReport>(`/reports/drafts/${id}`)));
+  }
+
+  function save() {
+    if (!draft || revision === undefined) return;
+    void perform(async () => {
+      const stored = await put<StoredReport>(`/reports/drafts/${draft.reportId}`, { draft: serializeDraft(draft), revision });
+      const canonical = restoreDraft(stored.draft);
+      setDraft(current => current === draft ? canonical : current);
+      setRevision(stored.revision);
+      setRemoval(current => current && { ...current, dirty: true });
+      setDirty(false);
+      setSavedNotice(true);
+    });
   }
 
   function update(edit: (draft: Draft) => Draft) {
@@ -411,9 +446,14 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
           ? { ...specimen, findingsReviewRequired: false } : specimen) };
     });
     setDirty(true);
+    setSavedNotice(false);
   }
 
-  function openNew() { setError(""); setModal("new"); }
+  function openNew() {
+    setError("");
+    if (view === "patient" && patient) setModal("new");
+    else setView("search");
+  }
 
   function focusSpecimen(id: string) {
     requestAnimationFrame(() => document.getElementById(id ? `select-specimen-${id}` : "add-specimen")?.focus());
@@ -450,8 +490,9 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
     <header className="topbar"><div className="topbar-inner">
       <a className="brand" href="#workspace" aria-label="PathoDesk"><Logo decorative /></a>
       <nav aria-label="Main navigation">
-        <a href="#workspace" aria-current="page"><Icon name="file" size={16} /> Reports</a>
-        <button type="button" disabled aria-label="Patients (unavailable)" title="Patient records are unavailable in this milestone"><Icon name="user" size={16} /> Patients <span className="coming-label">Unavailable</span></button>
+        <a href="#workspace" aria-current={view === "reports" ? "page" : undefined} onClick={() => { if (!busy) { setError(""); setView("reports"); } }}><Icon name="file" size={16} /> Reports</a>
+        <button type="button" disabled={busy} aria-current={view !== "reports" ? "page" : undefined}
+          onClick={() => { setError(""); setView("search"); }}><Icon name="user" size={16} /> Patients</button>
         <button type="button" onClick={() => setModal("library")}><Icon name="template" size={16} /> Templates</button>
         <button type="button" onClick={() => setModal("settings")}>Settings</button>
       </nav>
@@ -460,16 +501,22 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
     <main className="workspace" id="workspace">
       <div className="workspace-heading">
         <div><p className="breadcrumb">Reports{draft && <><Icon name="chevron" size={13} /> {draft.accession}</>}</p>
-          <h1>{draft ? "Report editor" : "Reports"}</h1>
-          {draft && <p className="workspace-subtitle">{draft.example ? "Synthetic example" : `Accession ${draft.accession}`}</p>}
+          <h1>{view === "search" ? "Patients" : view === "patient" && patient ? patientName(patient) : draft ? "Report editor" : "Reports"}</h1>
+          {view === "reports" && draft && <p className="workspace-subtitle">{draft.example ? "Synthetic example" : `Accession ${draft.accession}`}</p>}
         </div>
-        {draft && <div className="workspace-actions"><span className="draft-label">Draft</span>
+        {view === "reports" && draft && <div className="workspace-actions"><span className="draft-label">Draft</span>
+          {revision !== undefined && <button className="button secondary" onClick={save} disabled={busy || !dirty}>Save for this session</button>}
           <button className="button secondary" onClick={() => setModal("preview")}><Icon name="eye" size={17} /> Preview report</button>
         </div>}
       </div>
       <div className="session-notice"><Icon name="info" size={17} />
-        <p><strong>Temporary session.</strong> Use synthetic data only. Drafts are lost when this session resets.</p></div>
-      {!draft && <section className="panel welcome" aria-labelledby="welcome-title">
+        <p><strong>Temporary session.</strong> Use synthetic data only. Patients and saved reports are lost when the backend restarts.</p></div>
+      {view === "search" && <PatientSearch select={openPatient} register={() => setModal("register")} />}
+      {view === "patient" && patient && <PatientRecordView patient={patient} reports={reports} edit={() => setModal("editPatient")}
+        create={openNew} open={openReport} back={() => setView("search")} />}
+      {!modal && <ErrorText message={error} />}
+      {view === "reports" && savedNotice && !dirty && <p role="status">Saved for this session.</p>}
+      {view === "reports" && !draft && <section className="panel welcome" aria-labelledby="welcome-title">
         <span className="welcome-icon section-icon"><Icon name="file" size={28} /></span>
         <h2 id="welcome-title">Start a pathology report</h2>
         <p>Create a draft for a synthetic case or open an example with two specimens.</p>
@@ -477,20 +524,22 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
           <button className="button primary" onClick={openNew} disabled={busy}><Icon name="plus" size={16} /> New report</button>
           <button className="button secondary" onClick={openExample} disabled={busy}>Open synthetic example <Icon name="arrow" size={16} /></button>
         </div>
-        {!modal && <ErrorText message={error} />}
       </section>}
-      {removal && <div className="specimen-undo">
+      {view === "reports" && removal && <div className="specimen-undo">
         <p role="status">Specimen removed. Undo is available until the next draft edit.</p>
         <button type="button" className="button secondary" onClick={undoRemoval}>Undo removal</button>
       </div>}
-      {draft && <div className="workspace-grid">
+      {view === "reports" && draft && <div className="workspace-grid" inert={busy}>
         <Metadata draft={draft} selected={selected} select={setSelectedId} update={update} catalog={catalog}
-          add={() => setModal("specimen")} onSpecimenAction={(id, action) => setSpecimenAction({ id, action })} />
+          add={() => setModal("specimen")} onSpecimenAction={(id, action) => setSpecimenAction({ id, action })}
+          openPatient={revision === undefined ? undefined : () => openPatient(draft.patientId)} />
         <ReportEditor draft={draft} selected={selected} update={update} onTemplate={section =>
           setTarget({ specimenId: selected?.id ?? "", section })} />
       </div>}
     </main>
-    {modal === "new" && <NewReport close={close} create={create} pending={busy} error={error} />}
+    {modal === "new" && patient && <NewReport close={close} create={create} pending={busy} error={error} patient={patient} />}
+    {(modal === "register" || modal === "editPatient") && <PatientForm patient={modal === "editPatient" ? patient : undefined}
+      close={close} saved={openPatient} select={openPatient} />}
     {modal === "specimen" && draft && <AddSpecimen close={close} specimens={draft.specimens} add={specimen => {
       update(previous => ({ ...previous, specimens: [...previous.specimens, specimen] }));
       setSelectedId(specimen.id); close();

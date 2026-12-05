@@ -1,6 +1,6 @@
 # Graphical report editor
 
-The local editor is intended for synthetic data. Reports start as temporary drafts and are lost on page reload or close. Patient record management appears as unavailable. The Templates navigation opens a read-only catalog.
+The local editor is intended for synthetic data. Register a patient or find one under **Patients**. The backend retains registered patients and saved reports only until it restarts. Unsaved editor changes are held in the current browser page. The Templates navigation opens a read-only catalog.
 
 ## Install on Windows
 
@@ -48,7 +48,11 @@ In a third terminal, open the editor.
 Start-Process 'http://127.0.0.1:5173'
 ```
 
-Choose **New report** or **Open synthetic example**. For a gastric template on a new specimen, select **Gastric biopsy** or **Gastric antrum biopsy** from the specimen name suggestions.
+Choose **New report** to find or register a patient. On the patient record, choose **Create new report**, then enter an accession and initial specimen identifier. **Open synthetic example** creates a fresh registered synthetic patient and example report. For a gastric template on a new specimen, select **Gastric biopsy** or **Gastric antrum biopsy** from the specimen name suggestions.
+
+Registration requires first name, last name and date of birth. Middle names, external identifiers and other demographics are optional. The backend assigns a provisional laboratory identifier using a random session prefix and an increasing counter. A duplicate warning compares first name, last name and birth date. Review the matching record, cancel, or explicitly confirm that the new registration is a different person. The patient record opens without creating a report.
+
+Use **Edit patient details** on the patient record for demographics. The report editor shows the current identifying snapshot read-only. **Open patient record** leaves the working copy available under **Reports**. Use **Save for this session** before switching to a different report to retain the current findings and confirmed template forms. A switch warns before discarding unsaved changes. Saved reports are listed on the associated patient record.
 
 1. Open a template beside **Gross description**. Enter a finding, add an optional measurement, choose an output format, and review the editable preview. Click **Insert into report**. For a section with existing text, choose **Append** or, when available, **Replace**. Replace is disabled when it could remove another contribution.
 2. Reopen the same section for the same specimen. The most recently confirmed applicable template opens with its saved values. Change a value, remove the measurement, and click **Update template**. Only the previous contribution is replaced. To discard trial changes, close the dialog or click **Cancel**.
@@ -111,10 +115,10 @@ If Edge is unavailable and Chrome is installed, set `$env:PATHODESK_BROWSER = 'c
 
 - `frontend/src/` contains the workspace, shared fields and native modal wrapper, the template dialog, and CSS design tokens. `frontend/tests/` contains the browser workflows. Vite serves React locally and forwards same-origin `/api` requests to FastAPI on loopback.
 - `pathodesk/api.py` loads the JSON definitions and delegates to the existing Python models and renderers. React displays conditional controls from the definition. Python checks the applicability, conditions, and values again and produces all generated clinical text. The API accepts decimal strings for decimal and range fields to preserve trailing zeros.
-- Draft creation validates identifier fields and allocates patient, case, specimen and report UUIDs. The report UUID remains internal and stays fixed when the draft changes. Report snapshots carry the report UUID as `id`.
-- First name and Last name map directly to `patient.given_names` and `patient.family_name`. The editor allows both fields to be blank while drafting. Validation and preview still require at least one populated name component, a reporting pathologist and specimen identification. Legacy combined-name payloads require an explicit conversion by the caller to the verified name components and an assigned report UUID. The application rejects ambiguous legacy names and never splits them.
+- Registration allocates the patient UUID and provisional laboratory identifier. Draft creation requires that UUID and allocates separate case, specimen and report UUIDs. The report UUID stays fixed. Report snapshots use it as `id`.
+- Canonical names use first, optional middle and last names. The report projection combines first and middle into `patient.given_names` and carries the last name in `patient.family_name`. The standalone legacy report and draft contracts retain their original fields. Combined legacy given names are never split. Patient comments and contact data stay within the patient record.
 - The sex dropdown sends `female`, `male`, `other`, `unknown`, or null for Select. Optional clinical text is sent as null for blank content. Nonblank text retains its spacing and line breaks.
-- The draft stores confirmed forms and their report contributions together. Each contribution has an internal UUID, a template ID and version, an owner, and an original specimen context. Report-owned forms survive specimen reset or removal. Closing a dialog discards unconfirmed changes. Reloading the page or replacing the draft clears the in-memory session state.
+- The draft stores confirmed forms and their report contributions together. Each contribution has an internal UUID, a template ID and version, an owner, and an original specimen context. Report-owned forms survive specimen reset or removal. Closing a template dialog discards unconfirmed changes. Saving the working draft retains confirmed changes for the backend session.
 - The editor tracks character ranges for known contributions. Edits clearly outside a range preserve its association. A deletion or ambiguous edit requires a new, explicit placement before any update. Undo can restore text while ownership still requires confirmation. Contributions from separate templates may contain overlapping clinical observations.
 
 ## API endpoints
@@ -126,9 +130,17 @@ If Edge is unavailable and Chrome is installed, set `$env:PATHODESK_BROWSER = 'c
 | `GET /api/templates/{id}` | Retrieve the full JSON-backed template definition. |
 | `POST /api/templates/{id}/validate` | Validate the required template version, report section, specimen context and selected values. |
 | `POST /api/templates/{id}/generate` | Apply the same checks and return deterministic narrative or synoptic text. A stale version receives HTTP 409. |
-| `POST /api/reports/drafts` | Validate the three starting identifiers and allocate internal IDs, including `report_id`. |
+| `POST /api/patients` | Register a patient. Accept demographic fields, a request UUID and explicit duplicate confirmations. |
+| `GET /api/patients?q=…` | Search patient summaries. |
+| `GET /api/patients/{id}` | Retrieve canonical patient details. |
+| `PUT /api/patients/{id}` | Update demographics against the current patient revision. |
+| `GET /api/patients/{id}/reports` | List reports for this patient. |
+| `POST /api/reports/drafts` | Create a working report using a registered patient UUID, request UUID, accession and initial specimen identifier. Returns the draft and revision metadata. |
+| `GET /api/reports/drafts/{id}` | Restore a saved working report with current canonical identifiers and demographics. |
+| `PUT /api/reports/drafts/{id}` | Temporarily save a structurally valid working draft against its current revision. Report payload demographics cannot update the patient. |
 | `POST /api/reports/drafts/validate` | Validate and return a working draft, including contribution UUIDs, versions, content ownership and original specimen context. Allows incomplete clinical data and has no storage side effects. |
 | `GET /api/reports/example` | Return the existing synthetic example report. |
+| `POST /api/reports/example` | Register a fresh synthetic example patient and working report for the UI. |
 | `POST /api/reports/validate` | Validate a complete report snapshot and return `{ "valid": true, "report": … }` with the canonical clinical report. |
 | `POST /api/reports/preview` | Validate a complete snapshot and return the Python plain-text report. |
 
@@ -138,9 +150,9 @@ Template requests accept a confirmed catalog name or a complete legacy type and 
 
 ## Prototype limits
 
-The graphical workspace supports one active case per draft. It edits the designated primary patient identifier and retains all identifiers in the draft and validated report. Patient management, permanent saving, authentication, verified authorization, and graphical template administration are future work. The educational templates have no clinical validation.
+The graphical workspace supports one case per working draft and multiple drafts per patient across cases. Saved content is temporary. Permanent storage, production authentication, report editing leases, verified authorization and graphical template administration belong to later phases. The educational templates are clinically unvalidated.
 
-The prototype selects the first identifier in its fictional hospital namespace when present and falls back to the first recorded identifier. The namespace and fictional letterhead are demonstration defaults. The intended independent laboratory can receive referrals from multiple organizations, and patient management will define the display policy for their identifiers.
+The prototype uses the laboratory patient identifier first. For legacy snapshots without it, the old namespace and first recorded identifier serve as fallbacks. External identifiers remain visible in the patient record and in plain-text reports.
 
 ## Specimen names and template lookup
 

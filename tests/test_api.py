@@ -45,21 +45,30 @@ class PathoDeskApiTests(unittest.IsolatedAsyncioTestCase):
         self.gastric_context = {"specimen_type": "Endoscopic biopsy", "anatomical_source": "Gastric antrum"}
 
     async def test_create_draft_identifiers_without_inventing_missing_data(self):
+        registration = await self.client.post("/api/patients", json={
+            "request_id": str(uuid4()), "first_name": "Synthetic", "last_name": "Draft allocation",
+            "birth_date": "1980-01-01",
+        })
+        self.assertEqual(registration.status_code, 201)
+        patient = registration.json()
         identifiers = {
-            "patient_identifier": "  SYN-012  ", "accession_number": "SYN-CASE-01", "specimen_identifier": "A",
+            "request_id": str(uuid4()), "patient_id": patient["id"],
+            "accession_number": "SYN-CASE-01", "specimen_identifier": "A",
         }
         response = await self.client.post("/api/reports/drafts", json=identifiers)
         self.assertEqual(response.status_code, 201)
-        data = response.json()
-        self.assertEqual(data["patient_identifier"], {"system": "https://pathodesk.example/mrn", "value": "SYN-012"})
-        self.assertEqual(data["specimen_identifier"], "A")
-        self.assertEqual(len({UUID(data[key]) for key in ("report_id", "patient_id", "case_id", "specimen_id")}), 4)
-        other = await self.client.post("/api/reports/drafts", json=identifiers)
+        data = response.json()["draft"]
+        specimen = data["case"]["specimens"][0]
+        self.assertEqual(data["patient"]["identifiers"][0]["value"], patient["laboratory_identifier"])
+        self.assertEqual(specimen["identifier"], "A")
+        self.assertEqual(len({UUID(value) for value in (data["id"], patient["id"], data["case"]["id"], specimen["id"])}), 4)
+        other = await self.client.post("/api/reports/drafts", json={**identifiers, "request_id": str(uuid4()),
+                                                                    "accession_number": "SYN-CASE-02"})
         self.assertEqual(other.status_code, 201)
-        self.assertNotEqual(data["report_id"], other.json()["report_id"])
-        self.assertNotIn("specimen_type", data)
+        self.assertNotEqual(data["id"], other.json()["draft"]["id"])
+        self.assertIsNone(specimen["specimen_type"])
         invalid = await self.client.post("/api/reports/drafts", json={
-            "patient_identifier": " ", "accession_number": "CASE", "specimen_identifier": "A",
+            **identifiers, "patient_id": " ", "accession_number": "CASE",
         })
         self.assertEqual(invalid.status_code, 422)
 

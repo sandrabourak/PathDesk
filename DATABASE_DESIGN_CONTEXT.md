@@ -1,10 +1,10 @@
 # PathoDesk database design context
 
-The source excerpts and verified examples below describe the current prototype. For conceptual design, the subsequent [architectural requirements](docs/requirements.md) establish the independent laboratory setting, multi-authority identifiers, the completion boundary for clinical versions, exclusive report editing, hybrid storage preference, and deferred security and development access. Use those decisions alongside this inventory. The fictional hospital letterhead and primary-identifier fallback shown in the source are prototype defaults.
+The source excerpts and verified examples below describe the current prototype. For conceptual design, the subsequent [architectural requirements](docs/requirements.md) establish the independent laboratory setting, multi-authority identifiers, the completion boundary for clinical versions, exclusive report editing, hybrid storage preference, and deferred security and development access. Use those decisions alongside this inventory. The fictional hospital letterhead and legacy identifier fallback remain prototype defaults. Registry-backed reports prefer the new laboratory identifier.
 
 ## 1. Current project status
 
-PathoDesk is a local, synthetic-data-only pathology reporting prototype. The graphical editor holds one selected case in memory, supports multiple specimens and identifiers, stores confirmed template forms within the current draft, and produces an unsigned A4 preview or PDF. The CLI and HTTP API also produce plain text. The API separates structural working-draft validation from canonical clinical report validation.
+PathoDesk is a local, synthetic-data-only pathology reporting prototype. Register or find an independent patient before creating a report. The backend session retains multiple patients and working reports. The graphical editor holds one active working copy, preserves confirmed forms, and produces an unsigned A4 preview or PDF. The CLI and HTTP API also produce plain text. The API separates structural working-draft validation from canonical clinical report validation.
 
 | Pre-database package | Verified outcome |
 | --- | --- |
@@ -15,7 +15,7 @@ PathoDesk is a local, synthetic-data-only pathology reporting prototype. The gra
 | 5. Validation and rendering | Required template version and section, UTF-16 range validation, validated rendering and unsigned status. |
 | 6. Architectural review | Verified both round-trips, aligned cross-entity UUID validation, refreshed documentation and classified open issues. |
 
-Local educational use only. Persistent clinical storage, Save and Load, patient search, authentication, report lifecycle, issued versions, genuine authorization, audit, retention, migrations and interoperability are future work.
+Patient-centered refactoring adds registration, duplicate review, search, separate editing and temporary draft save and retrieval. Persistent clinical storage, production authentication, report lifecycle, issued versions, genuine authorization, audit, retention, migrations and interoperability remain future work.
 
 ## 2. Project structure
 
@@ -49,6 +49,7 @@ PathDesk/
       App.tsx
       draftSerialization.ts
       Logo.tsx
+      Patients.tsx
       main.tsx
       report.ts
       reportDocument.css
@@ -64,6 +65,8 @@ PathDesk/
       clinicalFields.spec.ts
       draftSerialization.spec.ts
       reportDocument.spec.ts
+      patientWorkflow.ts
+      patients.spec.ts
       specimens.spec.ts
       templateLayout.spec.ts
       templateText.spec.ts
@@ -75,6 +78,7 @@ PathDesk/
     api.py
     drafts.py
     models.py
+    patients.py
     reporting.py
     template_demo.py
     templates.py
@@ -83,6 +87,7 @@ PathDesk/
     test_api.py
     test_drafts.py
     test_report_engine.py
+    test_patient_workflow.py
     test_template_engine.py
     test_template_library.py
     fixtures/
@@ -403,6 +408,328 @@ class PathologyReport(RecordModel):
         return self
 ```
 
+### Canonical registered patients and temporary report state
+
+Registration requires first and last names and a valid nonfuture calendar birth date. Middle names, administrative sex, external identifiers, address, phone, email and patient comments are optional. A generated UUID and provisional LAB-<session prefix>-<counter> identifier remain stable in the backend process. The random prefix changes on restart and the counter increases for each registered patient in that session. It is not a permanent numbering policy.
+
+Names are compared with NFC, casefolding, and normalized whitespace, preserving original spelling in the record. Potential matches use first name, last name and birth date. An explicit confirmation must cover the current matching IDs. Register and report-create requests use UUID idempotency keys. Independent patient and report revisions reject stale writes without introducing production editing locks.
+
+**Source** [`pathodesk/patients.py`](pathodesk/patients.py#L1)
+
+```python
+"""Canonical synthetic patient records and the prototype session repository."""
+
+from datetime import date, datetime, timezone
+from threading import RLock
+from unicodedata import normalize
+from uuid import UUID, uuid4
+
+from pydantic import AwareDatetime, Field, StrictStr, field_validator
+
+from .drafts import CalendarDate, DraftCase, DraftPatient, DraftPatientIdentifier, DraftSpecimen, ReportDraft
+from .models import AdministrativeSex, Label, PatientIdentifier, PatientName, RecordModel
+
+LAB_SYSTEM = "https://pathodesk.example/laboratory-patient"
+
+
+class PatientDetails(RecordModel):
+    first_name: PatientName
+    middle_names: PatientName | None = None
+    last_name: PatientName
+    birth_date: CalendarDate
+    administrative_gender: AdministrativeSex | None = None
+    external_identifiers: tuple[PatientIdentifier, ...] = ()
+    street_address: Label | None = None
+    address_line_2: Label | None = None
+    postal_code: Label | None = None
+    city: Label | None = None
+    region: Label | None = None
+    country: Label | None = None
+    telephone: Label | None = None
+    email: Label | None = None
+    comments: StrictStr | None = None
+
+    @field_validator("first_name", "last_name")
+    @classmethod
+    def required_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("enter a name")
+        return value
+
+    @field_validator("birth_date")
+    @classmethod
+    def past_or_today(cls, value: date) -> date:
+        if value > date.today():
+            raise ValueError("date of birth cannot be in the future")
+        return value
+
+    @field_validator("external_identifiers")
+    @classmethod
+    def external_only(cls, values: tuple[PatientIdentifier, ...]) -> tuple[PatientIdentifier, ...]:
+        pairs = {(item.system, item.value) for item in values}
+        if len(pairs) != len(values) or any(item.system == LAB_SYSTEM for item in values):
+            raise ValueError("enter distinct external identifiers outside the laboratory namespace")
+        return values
+
+
+class RegisteredPatient(PatientDetails):
+    id: UUID
+    laboratory_identifier: str
+    created_at: AwareDatetime
+    modified_at: AwareDatetime
+    revision: int
+
+    def snapshot(self) -> DraftPatient:
+        return DraftPatient(
+            id=self.id,
+            identifiers=(DraftPatientIdentifier(system=LAB_SYSTEM, value=self.laboratory_identifier),
+                         *(DraftPatientIdentifier(**item.model_dump()) for item in self.external_identifiers)),
+            given_names=" ".join(part for part in (self.first_name, self.middle_names) if part and part.strip()),
+            family_name=self.last_name, birth_date=self.birth_date,
+            administrative_gender=self.administrative_gender,
+        )
+
+
+class RegisterPatient(PatientDetails):
+    request_id: UUID
+    confirmed_matches: tuple[UUID, ...] = ()
+
+
+class UpdatePatient(PatientDetails):
+    revision: int = Field(strict=True, ge=1)
+    confirmed_matches: tuple[UUID, ...] = ()
+
+
+class CreateReport(RecordModel):
+    request_id: UUID
+    patient_id: UUID
+    accession_number: Label
+    specimen_identifier: Label
+
+
+class StoredReport(RecordModel):
+    draft: ReportDraft
+    revision: int
+    created_at: AwareDatetime
+    modified_at: AwareDatetime
+
+
+class SaveReport(RecordModel):
+    draft: ReportDraft
+    revision: int = Field(strict=True, ge=1)
+
+
+class ReportSummary(RecordModel):
+    id: UUID
+    accession_number: str
+    report_date: date | None
+    created_at: AwareDatetime
+    specimen_names: tuple[str, ...]
+    reporting_pathologist: str
+
+
+class PatientSummary(RecordModel):
+    id: UUID
+    display_name: str
+    laboratory_identifier: str
+    birth_date: date
+    administrative_gender: AdministrativeSex | None
+    report_count: int
+
+
+class SessionConflict(ValueError):
+    pass
+
+
+class SessionMissing(KeyError):
+    pass
+
+
+class PatientMatches(SessionConflict):
+    def __init__(self, matches: list[PatientSummary]):
+        self.matches = matches
+
+
+def matching_name(value: str) -> str:
+    return " ".join(normalize("NFC", value).casefold().split())
+
+
+def identity(details: PatientDetails) -> tuple[str, str, date]:
+    return matching_name(details.first_name), matching_name(details.last_name), details.birth_date
+
+
+class PatientSession:
+    """One local process. Protect check-and-write operations with a short lock."""
+
+    def __init__(self):
+        self._lock = RLock()
+        self._patients: dict[UUID, RegisteredPatient] = {}
+        self._reports: dict[UUID, StoredReport] = {}
+        self._specimen_owners: dict[UUID, UUID] = {}
+        self._registrations: dict[UUID, tuple[RegisterPatient, UUID]] = {}
+        self._creations: dict[UUID, tuple[CreateReport, UUID]] = {}
+        self._number_prefix = uuid4().hex[:12].upper()
+        self._next_number = 1
+
+    def _laboratory_identifier(self) -> str:
+        identifier = f"LAB-{self._number_prefix}-{self._next_number:06d}"
+        self._next_number += 1
+        return identifier
+
+    def patient(self, patient_id: UUID) -> RegisteredPatient:
+        with self._lock:
+            if patient_id not in self._patients:
+                raise SessionMissing("Patient was not found in this session.")
+            return self._patients[patient_id]
+
+    def _summary(self, patient: RegisteredPatient) -> PatientSummary:
+        snapshot = patient.snapshot()
+        return PatientSummary(id=patient.id, display_name=f"{snapshot.given_names} {snapshot.family_name}",
+                              laboratory_identifier=patient.laboratory_identifier, birth_date=patient.birth_date,
+                              administrative_gender=patient.administrative_gender,
+                              report_count=sum(report.draft.patient.id == patient.id for report in self._reports.values()))
+
+    def search(self, query: str) -> list[PatientSummary]:
+        with self._lock:
+            needle = matching_name(query)
+            def matches(patient: RegisteredPatient) -> bool:
+                summary = self._summary(patient)
+                values = (summary.display_name, f"{patient.first_name} {patient.last_name}",
+                          patient.laboratory_identifier,
+                          patient.birth_date.isoformat(), *(item.value for item in patient.external_identifiers),
+                          *(f"{item.system}|{item.value}" for item in patient.external_identifiers))
+                return any(needle in matching_name(value) for value in values)
+            return [self._summary(patient) for patient in self._patients.values() if matches(patient)]
+
+    def _check_matches(self, details: PatientDetails, confirmed: tuple[UUID, ...], exclude: UUID | None = None):
+        matches = [self._summary(patient) for patient in self._patients.values()
+                   if patient.id != exclude and identity(patient) == identity(details)]
+        if matches and not {item.id for item in matches}.issubset(confirmed):
+            raise PatientMatches(matches)
+
+    def register(self, request: RegisterPatient) -> RegisteredPatient:
+        with self._lock:
+            if replay := self._registrations.get(request.request_id):
+                if replay[0] != request:
+                    raise SessionConflict("Registration request was already used.")
+                return self.patient(replay[1])
+            self._check_matches(request, request.confirmed_matches)
+            now = datetime.now(timezone.utc)
+            patient = RegisteredPatient(**request.model_dump(exclude={"request_id", "confirmed_matches"}),
+                                        id=uuid4(), laboratory_identifier=self._laboratory_identifier(),
+                                        created_at=now, modified_at=now, revision=1)
+            self._patients[patient.id] = patient
+            self._registrations[request.request_id] = (request, patient.id)
+            return patient
+
+    def update_patient(self, patient_id: UUID, request: UpdatePatient) -> RegisteredPatient:
+        with self._lock:
+            patient = self.patient(patient_id)
+            if patient.revision != request.revision:
+                raise SessionConflict("Patient details changed. Reopen the patient before saving.")
+            if identity(patient) != identity(request):
+                self._check_matches(request, request.confirmed_matches, patient_id)
+            changes = request.model_dump(include=set(PatientDetails.model_fields), exclude_unset=True)
+            data = {**patient.model_dump(), **changes}
+            if all(getattr(patient, key) == getattr(request, key) for key in changes):
+                return patient
+            updated = RegisteredPatient.model_validate(
+                {**data, "modified_at": datetime.now(timezone.utc), "revision": patient.revision + 1}
+            )
+            self._patients[patient_id] = updated
+            return updated
+
+    def _check_case(self, draft: ReportDraft):
+        own_ids = {draft.id, draft.case.id, *(item.id for item in draft.case.specimens)}
+        if own_ids.intersection(self._patients):
+            raise SessionConflict("Report, case and specimen identities must be independent of patient identities.")
+        if any(self._specimen_owners.get(item, draft.id) != draft.id for item in own_ids):
+            raise SessionConflict("A specimen identity already belongs to another report.")
+        for report in self._reports.values():
+            other = report.draft
+            if other.id == draft.id:
+                continue
+            if own_ids.intersection({other.id, other.case.id, *(item.id for item in other.case.specimens)}):
+                raise SessionConflict("A case or specimen identity already belongs to another report.")
+            if other.patient.id == draft.patient.id and other.case.accession_number.strip() == draft.case.accession_number.strip():
+                raise SessionConflict("This accession already belongs to another case for this patient.")
+
+    def _insert_report(self, draft: ReportDraft) -> StoredReport:
+        self._check_case(draft)
+        now = datetime.now(timezone.utc)
+        record = StoredReport(draft=draft, revision=1, created_at=now, modified_at=now)
+        self._reports[draft.id] = record
+        self._remember_specimen_owners(draft)
+        return record
+
+    def _remember_specimen_owners(self, draft: ReportDraft):
+        for specimen in draft.case.specimens:
+            self._specimen_owners[specimen.id] = draft.id
+
+    def create_report(self, request: CreateReport) -> StoredReport:
+        with self._lock:
+            if replay := self._creations.get(request.request_id):
+                if replay[0] != request:
+                    raise SessionConflict("Report creation request was already used.")
+                return self.report(replay[1])
+            patient = self.patient(request.patient_id)
+            draft = ReportDraft(id=uuid4(), patient=patient.snapshot(),
+                                case=DraftCase(id=uuid4(), accession_number=request.accession_number,
+                                               specimens=(DraftSpecimen(id=uuid4(), identifier=request.specimen_identifier),)))
+            record = self._insert_report(draft)
+            self._creations[request.request_id] = (request, draft.id)
+            return record
+
+    def report(self, report_id: UUID) -> StoredReport:
+        with self._lock:
+            if report_id not in self._reports:
+                raise SessionMissing("Report was not found in this session.")
+            record = self._reports[report_id]
+            return record.model_copy(update={"draft": record.draft.model_copy(
+                update={"patient": self.patient(record.draft.patient.id).snapshot()}
+            )}, deep=True)
+
+    def reports(self, patient_id: UUID) -> list[ReportSummary]:
+        with self._lock:
+            self.patient(patient_id)
+            return [ReportSummary(id=draft.id, accession_number=draft.case.accession_number,
+                                  report_date=draft.report_date, created_at=record.created_at,
+                                  specimen_names=tuple(item.specimen_name or item.identifier for item in draft.case.specimens),
+                                  reporting_pathologist=draft.reporting_pathologist)
+                    for record in self._reports.values() if (draft := record.draft).patient.id == patient_id]
+
+    def save_report(self, report_id: UUID, request: SaveReport) -> StoredReport:
+        with self._lock:
+            record = self.report(report_id)
+            draft = request.draft
+            if (draft.id, draft.patient.id, draft.case.id) != (report_id, record.draft.patient.id, record.draft.case.id):
+                raise SessionConflict("A report cannot be reassigned to another patient or case.")
+            if record.revision != request.revision:
+                raise SessionConflict("The report changed. Reopen it before saving.")
+            self._check_case(draft)
+            draft = draft.model_copy(update={"patient": record.draft.patient, "is_example": record.draft.is_example}, deep=True)
+            self._reports[report_id] = record.model_copy(
+                update={"draft": draft, "revision": record.revision + 1,
+                        "modified_at": datetime.now(timezone.utc)}
+            )
+            self._remember_specimen_owners(draft)
+            return self.report(report_id)
+
+    def example(self, draft: ReportDraft) -> StoredReport:
+        with self._lock:
+            source = draft.patient
+            now = datetime.now(timezone.utc)
+            patient = RegisteredPatient(
+                id=source.id, laboratory_identifier=self._laboratory_identifier(),
+                first_name=source.given_names, last_name=source.family_name, birth_date=source.birth_date,
+                external_identifiers=tuple(PatientIdentifier(**item.model_dump()) for item in source.identifiers),
+                administrative_gender=source.administrative_gender,
+                created_at=now, modified_at=now, revision=1,
+            )
+            self._patients[patient.id] = patient
+            return self._insert_report(draft.model_copy(update={"patient": patient.snapshot()}))
+```
+
 ## 5. Complete Python working draft models
 
 The selected-case draft accepts incomplete clinical data while validating structure. UUIDs are required even when display labels and findings are empty. Dates retain strict calendar semantics, the raw finalization value retains its original representation, and contribution checks are independent of whether a template definition is installed.
@@ -687,8 +1014,11 @@ export type TemplateCommit = {
 
 export type Identifier = { system: string; value: string };
 const hospitalIdentifierSystem = "https://pathodesk.example/mrn";
+export const laboratoryIdentifierSystem = "https://pathodesk.example/laboratory-patient";
 
 function primaryIdentifierIndex(identifiers: Identifier[]): number {
+  const laboratory = identifiers.findIndex(item => item.system === laboratoryIdentifierSystem);
+  if (laboratory >= 0) return laboratory;
   const preferred = identifiers.findIndex(item => item.system === hospitalIdentifierSystem);
   return preferred >= 0 ? preferred : 0;
 }
@@ -776,7 +1106,7 @@ export type NewDraft = {
 };
 ```
 
-**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L182)
+**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L185)
 
 ```typescript
 export type ReportSnapshot = {
@@ -857,11 +1187,246 @@ export type SerializedReportDraft = {
 };
 ```
 
+### Patient workflow types and interfaces
+
+**Source** [`frontend/src/Patients.tsx`](frontend/src/Patients.tsx#L1)
+
+```tsx
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { api, ApiError, errorMessage, post, put } from "./api";
+import type { SerializedReportDraft } from "./draftSerialization";
+import { administrativeSexLabels, type AdministrativeSex, type Identifier } from "./report";
+import { ErrorText, Field, Modal } from "./ui";
+
+const demographics = [
+  ["street_address", "Street address"], ["address_line_2", "Additional address line"],
+  ["postal_code", "Postal code"], ["city", "City"], ["region", "State, region or province"],
+  ["country", "Country"], ["telephone", "Telephone"], ["email", "Email"],
+] as const;
+
+export type PatientRecord = {
+  id: string; laboratory_identifier: string; first_name: string; middle_names: string | null;
+  last_name: string; birth_date: string; administrative_gender: AdministrativeSex | null;
+  external_identifiers: Identifier[]; comments: string | null;
+  revision: number; created_at: string; modified_at: string;
+} & Record<typeof demographics[number][0], string | null>;
+
+type PatientSummary = {
+  id: string; display_name: string; laboratory_identifier: string; birth_date: string;
+  administrative_gender: AdministrativeSex | null; report_count: number;
+};
+
+export type ReportSummary = {
+  id: string; accession_number: string; report_date: string | null; created_at: string;
+  specimen_names: string[]; reporting_pathologist: string;
+};
+
+export type StoredReport = { draft: SerializedReportDraft; revision: number; created_at: string; modified_at: string };
+
+export function patientName(patient: PatientRecord): string {
+  return [patient.first_name, patient.middle_names, patient.last_name].filter(part => part?.trim()).join(" ");
+}
+
+function displayDate(date: string): string {
+  return date.slice(0, 10).split("-").reverse().join("/");
+}
+
+function PatientMatchesList({ patients, select, disabled }: {
+  patients: PatientSummary[]; select: (id: string) => void; disabled?: boolean;
+}) {
+  return <ul className="patient-results">{patients.map(patient => <li key={patient.id}>
+    <button type="button" className="button secondary" disabled={disabled} onClick={() => select(patient.id)}>{patient.display_name}</button>
+    <p>{patient.laboratory_identifier} · {displayDate(patient.birth_date)}
+      {patient.administrative_gender && ` · ${administrativeSexLabels[patient.administrative_gender]}`}
+      { ` · ${patient.report_count} ${patient.report_count === 1 ? "report" : "reports"}` }</p>
+  </li>)}</ul>;
+}
+
+export function PatientSearch({ select, register }: { select: (id: string) => void; register: () => void }) {
+  const [submitted, setSubmitted] = useState({ query: "" });
+  const [patients, setPatients] = useState<PatientSummary[] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    setPatients(null);
+    setError("");
+    api<PatientSummary[]>(`/patients?${new URLSearchParams({ q: submitted.query })}`, { signal: controller.signal })
+      .then(items => { if (!controller.signal.aborted) setPatients(items); })
+      .catch(cause => { if (!controller.signal.aborted) setError(errorMessage(cause)); });
+    return () => controller.abort();
+  }, [submitted]);
+
+  return <section className="panel patient-panel" aria-label="Patient search">
+    <form className="form-stack" onSubmit={event => {
+      event.preventDefault();
+      setSubmitted({ query: String(new FormData(event.currentTarget).get("query") ?? "") });
+    }}>
+      <Field label="Search patients"><input name="query" type="search" placeholder="Name, identifier or date of birth (YYYY-MM-DD)" /></Field>
+      <div className="workspace-actions"><button className="button primary">Search</button>
+        <button className="button secondary" type="button" onClick={register}>Register new patient</button></div>
+    </form>
+    <ErrorText message={error} />
+    {!patients && !error && <p role="status">Searching patients…</p>}
+    {patients?.length === 0 && <p role="status">No matching patients.</p>}
+    {patients && <PatientMatchesList patients={patients} select={select} />}
+  </section>;
+}
+
+export function PatientRecordView({ patient, reports, edit, create, open, back }: {
+  patient: PatientRecord; reports: ReportSummary[]; edit: () => void; create: () => void;
+  open: (id: string) => void; back: () => void;
+}) {
+  const detail = [[ "Patient identifier", patient.laboratory_identifier ], ["Date of birth", displayDate(patient.birth_date)],
+    ["Sex (administrative)", patient.administrative_gender && administrativeSexLabels[patient.administrative_gender]],
+    ...demographics.map(([key, label]) => [label, patient[key]]), ["Patient comments", patient.comments]];
+  return <div className="form-stack">
+    <section className="panel patient-panel" aria-label="Patient details">
+      <div className="workspace-actions"><button type="button" className="button secondary" onClick={back}>Back to patient search</button>
+        <button type="button" className="button secondary" onClick={edit}>Edit patient details</button>
+        <button type="button" className="button primary" onClick={create}>Create new report</button></div>
+      <dl className="patient-details">{detail.map(([label, value]) => value && <div key={label}>
+        <dt>{label}</dt><dd>{value}</dd></div>)}
+        {patient.external_identifiers.map(item => <div key={JSON.stringify([item.system, item.value])}>
+          <dt>External identifier · {item.system}</dt><dd>{item.value}</dd></div>)}
+      </dl>
+    </section>
+    <section className="panel patient-panel" aria-label="Pathology reports">
+      <h2>Pathology reports</h2>
+      {reports.length === 0 && <p>No reports for this patient.</p>}
+      <ul className="patient-results">{reports.map(report => <li key={report.id}>
+        <button type="button" className="button secondary" onClick={() => open(report.id)}>Open report {report.accession_number}</button>
+        <p>{displayDate(report.report_date ?? report.created_at)}
+          {report.specimen_names.length > 0 && ` · ${report.specimen_names.join(", ")}`}
+          {report.reporting_pathologist && ` · ${report.reporting_pathologist}`}</p>
+      </li>)}</ul>
+    </section>
+  </div>;
+}
+
+export function PatientForm({ patient, close, saved, select }: {
+  patient?: PatientRecord; close: () => void; saved: (id: string) => void; select: (id: string) => void;
+}) {
+  const [identifiers, setIdentifiers] = useState(() => (patient?.external_identifiers ?? [])
+    .map(item => ({ ...item, key: crypto.randomUUID() })));
+  const [dirty, setDirty] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [matches, setMatches] = useState<PatientSummary[]>([]);
+  const requestId = useRef(crypto.randomUUID());
+  const submitting = useRef(false);
+
+  function changed() {
+    setDirty(true);
+    setMatches([]);
+    setError("");
+  }
+
+  function cancel() {
+    if (!pending && (!dirty || window.confirm("Discard unsaved patient details?"))) close();
+  }
+
+  useEffect(() => {
+    if (!dirty) return;
+    function warn(event: BeforeUnloadEvent) { event.preventDefault(); event.returnValue = ""; }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitting.current) return;
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    const confirming = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "distinct";
+    const payload = {
+      ...values, middle_names: values.middle_names || null, administrative_gender: values.administrative_gender || null,
+      comments: values.comments || null, external_identifiers: identifiers.map(({ system, value }) => ({ system, value })),
+      confirmed_matches: confirming ? matches.map(match => match.id) : [],
+      ...Object.fromEntries(demographics.map(([key]) => [key, String(values[key] ?? "").trim() ? values[key] : null])),
+    };
+    submitting.current = true;
+    setPending(true);
+    setError("");
+    try {
+      const record = patient
+        ? await put<PatientRecord>(`/patients/${patient.id}`, { ...payload, revision: patient.revision })
+        : await post<PatientRecord>("/patients", { ...payload, request_id: requestId.current });
+      saved(record.id);
+    } catch (cause) {
+      const detail = cause instanceof ApiError ? cause.detail as { code?: string; matches?: PatientSummary[] } : null;
+      if (detail?.code === "potential_duplicates" && detail.matches) setMatches(detail.matches);
+      else setError(errorMessage(cause));
+    } finally {
+      submitting.current = false;
+      setPending(false);
+    }
+  }
+
+  function identifierChange(key: string, field: keyof Identifier, value: string) {
+    setIdentifiers(previous => previous.map(item => item.key === key ? { ...item, [field]: value } : item));
+    changed();
+  }
+
+  return <Modal title={patient ? "Edit patient details" : "Register patient"} close={cancel} size="preview-modal">
+    <form onSubmit={submit} onChange={changed}>
+      <div className="modal-scroll form-stack">
+        <fieldset disabled={pending} className="patient-fields form-stack">
+          <legend>Patient identity</legend>
+          <Field label="First name"><input name="first_name" required defaultValue={patient?.first_name} /></Field>
+          <Field label="Middle names"><input name="middle_names" defaultValue={patient?.middle_names ?? ""} /></Field>
+          <Field label="Last name"><input name="last_name" required defaultValue={patient?.last_name} /></Field>
+          <Field label="Date of birth"><input name="birth_date" type="date" required defaultValue={patient?.birth_date} /></Field>
+          <Field label="Sex (administrative)"><select name="administrative_gender" defaultValue={patient?.administrative_gender ?? ""}>
+            <option value="">Unspecified</option>
+            {Object.entries(administrativeSexLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+          </select></Field>
+          <p className="fine-print">First name, last name and date of birth are required.</p>
+        </fieldset>
+        <fieldset className="patient-fields form-stack" disabled={pending}>
+          <legend>External identifiers</legend>
+          {identifiers.map((item, index) => <div className="form-stack" key={item.key}>
+            <Field label={`Identifier namespace ${index + 1}`}><input placeholder="urn:example:referrer" required
+              value={item.system} onChange={event => identifierChange(item.key, "system", event.target.value)} /></Field>
+            <Field label={`External identifier ${index + 1}`}><input required value={item.value}
+              onChange={event => identifierChange(item.key, "value", event.target.value)} /></Field>
+            <button type="button" className="button secondary" onClick={() => {
+              setIdentifiers(previous => previous.filter(entry => entry.key !== item.key)); changed();
+            }}>Remove external identifier {index + 1}</button>
+          </div>)}
+          <button type="button" className="button secondary" onClick={() => {
+            setIdentifiers(previous => [...previous, { key: crypto.randomUUID(), system: "", value: "" }]); changed();
+          }}>Add external identifier</button>
+        </fieldset>
+        <details><summary>Additional demographics</summary>
+          <fieldset className="patient-fields form-stack" disabled={pending}>
+            {demographics.map(([key, label]) => <Field label={label} key={key}><input name={key}
+              type={key === "email" ? "email" : key === "telephone" ? "tel" : "text"}
+              defaultValue={patient?.[key] ?? ""} /></Field>)}
+          </fieldset>
+        </details>
+        <Field label="Patient comments"><textarea name="comments" disabled={pending} rows={3} defaultValue={patient?.comments ?? ""} /></Field>
+        <ErrorText message={error} />
+        {matches.length > 0 && <section className="form-stack" aria-label="Potential duplicates">
+          <p role="alert">Potential duplicate. Review the matching records before proceeding.</p>
+          <PatientMatchesList patients={matches} select={select} disabled={pending} />
+        </section>}
+      </div>
+      <footer className="modal-footer">
+        <button type="button" className="button secondary" onClick={cancel} disabled={pending}>Cancel</button>
+        <button className="button primary" disabled={pending}>{patient ? "Save patient details" : "Register patient"}</button>
+        {matches.length > 0 && <button className="button secondary" value="distinct" disabled={pending}>
+          Confirm this is a different person
+        </button>}
+      </footer>
+    </form>
+  </Modal>;
+}
+```
+
 ## 7. Serialization, restoration and identity allocation
 
 `serializeDraft` emits one case plus all identifiers, raw sections, optional expansion and specimen review. `restoreDraft` consumes the server-validated wire contract. It maps missing dates to editor empty strings and nullable case labels to empty controls via the existing component defaults, and allocates no UUIDs. The backend remains the structural trust boundary. `reportSnapshot` creates a separate clinical projection and excludes draft-only metadata. `exampleDraft` selects the report's case and joins specimen findings by UUID. This is a clinical projection into a fresh editor draft, so it cannot reconstruct forms that were absent from the source report.
 
-New-report IDs originate in the POST endpoint. An added specimen gets one browser-generated UUID. The synthetic example builder deliberately creates a fresh synthetic report on each invocation. Existing identifiers retain their namespaces and leading zeros. Primary selection prefers the prototype hospital namespace, then the first identifier. Editing that entry keeps the other identifiers and their order.
+Report creation reuses the registered patient UUID, creates a separate case and report and allocates an initial specimen ID. Added specimens receive a browser-generated UUID whose ownership is checked on save. Saved draft patient snapshots are regenerated from canonical records on retrieval and save. First and optional middle names project into given_names and last name projects into family_name. The original legacy combined given name stays intact. The laboratory identifier is primary, followed by legacy fallback only where applicable. Address, contact data and patient comments are excluded from projections.
 
 **Source** [`frontend/src/draftSerialization.ts`](frontend/src/draftSerialization.ts#L53)
 
@@ -940,7 +1505,7 @@ export function restoreDraft(saved: SerializedReportDraft): Draft {
 }
 ```
 
-**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L148)
+**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L151)
 
 ```typescript
 export function blankSpecimen(id: string, identifier: string): Specimen {
@@ -978,7 +1543,7 @@ export function emptyDraft(data: NewDraft): Draft {
 }
 ```
 
-**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L203)
+**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L206)
 
 ```typescript
 const omittedIfBlank = (value: string) => value.trim() ? value : null;
@@ -1142,7 +1707,7 @@ if __name__ == "__main__":
 
 ## 8. Backend API endpoints
 
-All ten application routes are stateless. The in-memory template library is loaded from local definitions on startup. Validation or rendering never stores the submitted clinical data.
+Patient management and working report storage use a single backend process session. Draft structural validation and template rendering retain their stateless contracts. Clinical validation and preview use the current registered patient snapshot when the report ID is known. Unknown standalone synthetic snapshots retain their previous validation behavior.
 
 | Method and route | Request | Response and operation | Validation and errors |
 | --- | --- | --- | --- |
@@ -1151,7 +1716,15 @@ All ten application routes are stateless. The in-memory template library is load
 | GET `/api/templates/{id}` | Template ID | Complete current definition | Unknown ID returns 404. |
 | POST `/api/templates/{id}/validate` | `TemplateRequest` | `{"valid": true}` after checking and rendering the selections | 404 for unknown ID, 409 for stale version, 422 for section, context or value errors. |
 | POST `/api/templates/{id}/generate` | `TemplateRequest` | `{"text": "..."}` in the requested or default mode | Same checks and errors as template validation. |
-| POST `/api/reports/drafts` | Patient identifier, accession and initial specimen identifier | 201 with newly allocated IDs and starting business identifiers | 422 for missing, blank or invalid labels. Creates only an identity response. |
+| POST `/api/patients` | RegisterPatient with demographics, request_id and optional confirmed_matches | 201 RegisteredPatient | 409 with potential_duplicates detail and matching summaries, or 422 for invalid fields. |
+| GET `/api/patients` | Optional q | PatientSummary list | Searches normalized names, date and identifiers. |
+| GET `/api/patients/{id}` | Patient UUID | RegisteredPatient | 404 for unknown patient. |
+| PUT `/api/patients/{id}` | UpdatePatient with revision and optional confirmed_matches | Updated RegisteredPatient | 409 for stale revision or unconfirmed matches. |
+| GET `/api/patients/{id}/reports` | Patient UUID | ReportSummary list | 404 for unknown patient. |
+| POST `/api/reports/drafts` | CreateReport with request_id, patient_id, accession_number and specimen_identifier | 201 StoredReport with draft, timestamps and revision | Reject unknown patient, duplicate accession for the patient and invalid fields. |
+| GET `/api/reports/drafts/{id}` | Report UUID | StoredReport with current patient snapshot | 404 for unknown report. |
+| PUT `/api/reports/drafts/{id}` | SaveReport with structurally validated draft and current revision | Updated StoredReport | 409 for stale revision, wrong patient/case or conflicting identities. |
+| POST `/api/reports/example` | None | 201 StoredReport linking a new synthetic patient and example case | Session-only fixture workflow. |
 | POST `/api/reports/drafts/validate` | `ReportDraft` | Canonical structural draft including model defaults | 422 for invalid identities, ownership, range, type or structure. Incomplete clinical data is allowed. |
 | GET `/api/reports/example` | None | Fresh synthetic `PathologyReport` with catalog projection | The synthetic fixture independently passes the clinical model. |
 | POST `/api/reports/validate` | `PathologyReport` | `{"valid": true, "report": {...}}` with the canonical clinical report | 422 for invalid clinical data. |
@@ -1167,23 +1740,41 @@ FastAPI additionally serves its generated OpenAPI and documentation routes. Pyda
 import re
 from decimal import Decimal
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from .__main__ import build_example_report
 from .drafts import RecordedLabel, ReportDraft
-from .models import Label, PathologyReport, PatientIdentifier, RecordModel
+from .models import Label, PathologyReport, RecordModel
+from .patients import (
+    CreateReport, PatientMatches, PatientSession, PatientSummary, RegisterPatient, RegisteredPatient,
+    ReportSummary, SaveReport, SessionConflict, SessionMissing, StoredReport, UpdatePatient,
+)
 from .reporting import render_report
 from .templates import OutputMode, SpecimenName, Template, TemplateSection, generate_text, load_templates
 
-IDENTIFIER_SYSTEM = "https://pathodesk.example/mrn"
 DECIMAL_INPUT = re.compile(r"[+-]?(?:[0-9]{1,32}(?:\.[0-9]{0,32})?|\.[0-9]{1,32})")
 
 
 app = FastAPI(title="PathoDesk local API")
 library = load_templates()
+session = PatientSession()
+
+
+@app.exception_handler(SessionMissing)
+def missing_record(_: Request, error: SessionMissing) -> JSONResponse:
+    return JSONResponse(status_code=404, content={"detail": error.args[0]})
+
+
+@app.exception_handler(SessionConflict)
+def record_conflict(_: Request, error: SessionConflict) -> JSONResponse:
+    detail = str(error)
+    if isinstance(error, PatientMatches):
+        detail = {"code": "potential_duplicates", "matches": [item.model_dump(mode="json") for item in error.matches]}
+    return JSONResponse(status_code=409, content={"detail": detail})
 
 
 def specimen_catalog(templates: dict[str, Template]) -> list[SpecimenName]:
@@ -1199,22 +1790,6 @@ def specimen_catalog(templates: dict[str, Template]) -> list[SpecimenName]:
 @app.get("/api/specimen-names")
 def list_specimen_names() -> list[SpecimenName]:
     return specimen_catalog(library)
-
-
-class DraftIdentifiers(RecordModel):
-    patient_identifier: Label
-    accession_number: Label
-    specimen_identifier: Label
-
-
-class DraftCreated(RecordModel):
-    report_id: UUID
-    patient_id: UUID
-    patient_identifier: PatientIdentifier
-    case_id: UUID
-    accession_number: Label
-    specimen_id: UUID
-    specimen_identifier: Label
 
 
 class TemplateRequest(RecordModel):
@@ -1319,13 +1894,43 @@ def generate_template(template_id: str, request: TemplateRequest) -> dict[str, s
 
 
 @app.post("/api/reports/drafts", status_code=201)
-def create_draft(request: DraftIdentifiers) -> DraftCreated:
-    return DraftCreated(
-        report_id=uuid4(), patient_id=uuid4(),
-        patient_identifier=PatientIdentifier(system=IDENTIFIER_SYSTEM, value=request.patient_identifier),
-        case_id=uuid4(), accession_number=request.accession_number,
-        specimen_id=uuid4(), specimen_identifier=request.specimen_identifier,
-    )
+def create_draft(request: CreateReport) -> StoredReport:
+    return session.create_report(request)
+
+
+@app.post("/api/patients", status_code=201)
+def register_patient(request: RegisterPatient) -> RegisteredPatient:
+    return session.register(request)
+
+
+@app.get("/api/patients")
+def search_patients(q: str = "") -> list[PatientSummary]:
+    return session.search(q)
+
+
+@app.get("/api/patients/{patient_id}")
+def get_patient(patient_id: UUID) -> RegisteredPatient:
+    return session.patient(patient_id)
+
+
+@app.put("/api/patients/{patient_id}")
+def update_patient(patient_id: UUID, request: UpdatePatient) -> RegisteredPatient:
+    return session.update_patient(patient_id, request)
+
+
+@app.get("/api/patients/{patient_id}/reports")
+def patient_reports(patient_id: UUID) -> list[ReportSummary]:
+    return session.reports(patient_id)
+
+
+@app.get("/api/reports/drafts/{report_id}")
+def get_draft(report_id: UUID) -> StoredReport:
+    return session.report(report_id)
+
+
+@app.put("/api/reports/drafts/{report_id}")
+def save_draft(report_id: UUID, request: SaveReport) -> StoredReport:
+    return session.save_report(report_id, request)
 
 
 @app.post("/api/reports/drafts/validate")
@@ -1346,19 +1951,50 @@ def example_report() -> PathologyReport:
     return PathologyReport.model_validate(data)
 
 
+@app.post("/api/reports/example", status_code=201)
+def open_example() -> StoredReport:
+    report = example_report()
+    patient = report.patient.model_dump(exclude={"cases"})
+    case = report.case.model_dump(exclude={"specimens"})
+    findings = {item.specimen_id: item for item in report.specimen_findings}
+    specimens = []
+    for specimen in report.case.specimens:
+        sections = findings[specimen.id].model_dump(exclude={"specimen_id"}) if specimen.id in findings else {}
+        specimens.append({**specimen.model_dump(), "specimen_name": specimen.specimen_name or "",
+                          "sections": {key: value or "" for key, value in sections.items()}})
+    draft = ReportDraft.model_validate({
+        "id": report.id, "patient": patient, "case": {**case, "specimens": specimens},
+        "reporting_pathologist": report.reporting_pathologist, "is_example": True,
+        "sections": {"clinical_information": report.clinical_information or "", "comments": report.comments or ""},
+    })
+    return session.example(draft)
+
+
 class ValidatedReport(RecordModel):
     valid: Literal[True] = True
     report: PathologyReport
 
 
+def canonical_report(report: PathologyReport) -> PathologyReport:
+    try:
+        draft = session.report(report.id).draft
+    except SessionMissing:
+        # Standalone validation and rendering of legacy synthetic snapshots.
+        return report
+    if (report.patient.id, report.case_id) != (draft.patient.id, draft.case.id):
+        raise SessionConflict("A report cannot be reassigned to another patient or case.")
+    patient = {**draft.patient.model_dump(), "cases": [report.case.model_dump()]}
+    return PathologyReport.model_validate({**report.model_dump(), "patient": patient})
+
+
 @app.post("/api/reports/validate")
 def validate_report(report: PathologyReport) -> ValidatedReport:
-    return ValidatedReport(report=report)
+    return ValidatedReport(report=canonical_report(report))
 
 
 @app.post("/api/reports/preview")
 def preview_report(report: PathologyReport) -> dict[str, str]:
-    return {"text": render_report(report)}
+    return {"text": render_report(canonical_report(report))}
 ```
 
 ## 9. Template architecture
@@ -2169,7 +2805,7 @@ The specimen UUID stays stable across metadata corrections and confirmed relabel
 
 Report or specimen text and the confirmed form commit together. Non-empty automated replacements cannot intersect another intact contribution. Cursor insertion at either edge is valid, and insertion strictly inside another intact contribution is blocked. Manual edits conservatively update the location or mark it changed or deleted. Offsets count JavaScript UTF-16 code units.
 
-**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L288)
+**Source** [`frontend/src/report.ts`](frontend/src/report.ts#L291)
 
 ```typescript
 export function sectionText(draft: Draft, specimenId: string, section: Section): string {
@@ -2322,12 +2958,12 @@ export function intersects(range: TextRange, contribution: TextRange): boolean {
 
 ```tsx
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { api, errorMessage, post } from "./api";
+import { api, errorMessage, post, put } from "./api";
 import {
-  administrativeSexLabels, blankSpecimen, changeDraftSpecimen, commitTemplate, emptyDraft, exampleDraft, sectionContributions, sectionNames, sectionText,
+  administrativeSexLabels, blankSpecimen, changeDraftSpecimen, commitTemplate, laboratoryIdentifierSystem, sectionContributions, sectionNames, sectionText,
   hasSpecimenFindings, normalizedSpecimenName, optionalFindings, primaryPatientIdentifier,
-  specimenIdentityChanged, updatePrimaryPatientIdentifier, updateSection,
-  type Draft, type NewDraft, type OptionalFinding, type Section, type Specimen, type SpecimenIdentity, type SpecimenName,
+  specimenIdentityChanged, updateSection,
+  type Draft, type OptionalFinding, type Section, type Specimen, type SpecimenIdentity, type SpecimenName,
 } from "./report";
 import { TemplateDialog, type TemplateSummary } from "./TemplateDialog";
 import { SearchableField, SpecimenNameField } from "./SpecimenNameField";
@@ -2335,8 +2971,10 @@ import { SpecimenList, specimenLabel, type SpecimenAction } from "./SpecimenList
 import { ErrorText, Field, Icon, Modal } from "./ui";
 import { Logo } from "./Logo";
 import { ReportPreview } from "./ReportPreview";
+import { restoreDraft, serializeDraft } from "./draftSerialization";
+import { PatientForm, PatientRecordView, PatientSearch, patientName, type PatientRecord, type ReportSummary, type StoredReport } from "./Patients";
 
-type EditorModal = "new" | "specimen" | "preview" | "library" | "settings" | null;
+type EditorModal = "new" | "register" | "editPatient" | "specimen" | "preview" | "library" | "settings" | null;
 const readingSizes = ["compact", "comfortable", "large", "extra-large"] as const;
 type ReadingSize = typeof readingSizes[number];
 const readingSizeKey = "pathodesk.report-reading-size";
@@ -2362,18 +3000,19 @@ function initialReadingSize(): ReadingSize {
 }
 type DraftEditor = (edit: (draft: Draft) => Draft) => void;
 
-function NewReport({ close, create, pending, error }: {
-  close: () => void; create: (data: object) => void; pending: boolean; error: string;
+function NewReport({ close, create, pending, error, patient }: {
+  close: () => void; create: (data: object) => void; pending: boolean; error: string; patient: PatientRecord;
 }) {
+  const requestId = useRef(crypto.randomUUID());
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    create(Object.fromEntries(new FormData(event.currentTarget)));
+    if (!pending) create({ ...Object.fromEntries(new FormData(event.currentTarget)),
+      patient_id: patient.id, request_id: requestId.current });
   }
-  return <Modal title="New report" subtitle="Enter identifiers for a synthetic case." close={close} size="small-modal">
+  return <Modal title="New report" subtitle={patientName(patient)} close={close} size="small-modal">
     <form onSubmit={submit}>
       <div className="modal-scroll form-stack">
-        <Field label="Patient identifier"><input autoFocus name="patient_identifier" autoComplete="off" required /></Field>
-        <Field label="Case identifier or accession number"><input name="accession_number" autoComplete="off" required /></Field>
+        <Field label="Case identifier or accession number"><input autoFocus name="accession_number" autoComplete="off" required /></Field>
         <Field label="Initial specimen identifier"><input name="specimen_identifier" autoComplete="off" required /></Field>
         <ErrorText message={error} />
       </div>
@@ -2438,10 +3077,11 @@ function TemplateLibrary({ close }: { close: () => void }) {
   </Modal>;
 }
 
-function Metadata({ draft, selected, select, update, add, catalog, onSpecimenAction }: {
+function Metadata({ draft, selected, select, update, add, catalog, onSpecimenAction, openPatient }: {
   draft: Draft; selected?: Specimen; select: (id: string) => void; update: DraftEditor; add: () => void;
   onSpecimenAction: (id: string, action: SpecimenAction) => void;
   catalog: SpecimenName[];
+  openPatient?: () => void;
 }) {
   function changeIdentity(identity: SpecimenIdentity) {
     if (!selected) return;
@@ -2462,30 +3102,20 @@ function Metadata({ draft, selected, select, update, add, catalog, onSpecimenAct
     <section className="panel metadata-panel">
       <header className="panel-heading"><span className="section-icon"><Icon name="user" /></span><h2>Patient information</h2></header>
       <div className="form-stack">
-        <Field label="Patient identifier"><input value={primaryPatientIdentifier(draft)?.value ?? ""} onChange={event =>
-          update(previous => updatePrimaryPatientIdentifier(previous, event.target.value))} /></Field>
+        <Field label="Patient identifier"><input readOnly value={primaryPatientIdentifier(draft)?.value ?? ""} /></Field>
+        <Field label="Full patient name"><input readOnly value={[draft.givenNames, draft.familyName].filter(Boolean).join(" ")} /></Field>
         <div className="field-pair">
-          <Field label="First name"><input value={draft.givenNames}
-            onChange={event => update(previous => ({ ...previous, givenNames: event.target.value }))} /></Field>
-          <Field label="Last name"><input value={draft.familyName}
-            onChange={event => update(previous => ({ ...previous, familyName: event.target.value }))} /></Field>
+          <Field label="Date of birth"><input readOnly type="date" value={draft.birthDate} /></Field>
+          <Field label="Sex (administrative)"><input readOnly value={draft.sex ? administrativeSexLabels[draft.sex] : ""} /></Field>
         </div>
-        <div className="field-pair">
-          <Field label="Date of birth"><input type="date" value={draft.birthDate}
-            onChange={event => update(previous => ({ ...previous, birthDate: event.target.value }))} /></Field>
-          <Field label="Sex (administrative)"><select value={draft.sex ?? ""}
-            onChange={event => update(previous => ({ ...previous,
-              sex: event.target.value ? event.target.value as keyof typeof administrativeSexLabels : null,
-            }))}>
-            <option value="">Select</option>
-            {Object.entries(administrativeSexLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select></Field>
-        </div>
+        {openPatient && <button type="button" className="button secondary" onClick={openPatient}>Open patient record</button>}
       </div>
     </section>
     <section className="panel metadata-panel">
       <header className="panel-heading"><h2>Case information</h2></header>
       <div className="form-stack">
+        <Field label="Accession number"><input value={draft.accession}
+          onChange={event => update(previous => ({ ...previous, accession: event.target.value }))} /></Field>
         <Field label="Requesting service"><input list="requesting-services" autoComplete="off"
           value={draft.requestingService ?? ""}
           onChange={event => update(previous => ({ ...previous, requestingService: event.target.value }))} /></Field>
@@ -2629,6 +3259,11 @@ function ReportEditor({ draft, selected, update, onTemplate }: {
 export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {}) {
   const [readingSize, setReadingSize] = useState(initialReadingSize);
   const [draft, setDraft] = useState<Draft | null>(initialDraft);
+  const [view, setView] = useState<"reports" | "search" | "patient">("reports");
+  const [patient, setPatient] = useState<PatientRecord>();
+  const [reports, setReports] = useState<ReportSummary[]>([]);
+  const [revision, setRevision] = useState<number>();
+  const [savedNotice, setSavedNotice] = useState(false);
   const [selectedId, setSelectedId] = useState(initialDraft?.specimens[0]?.id ?? "");
   const [dirty, setDirty] = useState(false);
   const [modal, setModal] = useState<EditorModal>(null);
@@ -2636,7 +3271,7 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [catalog, setCatalog] = useState<SpecimenName[]>([]);
-  const [createRequest, setCreateRequest] = useState<AbortController | null>(null);
+  const activeRequest = useRef(false);
   const [specimenAction, setSpecimenAction] = useState<{ id: string; action: SpecimenAction } | null>(null);
   const [removal, setRemoval] = useState<{ draft: Draft; selectedId: string; dirty: boolean } | null>(null);
   const cancelSpecimenAction = useRef<HTMLButtonElement>(null);
@@ -2674,11 +3309,7 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
   }, [dirty]);
 
   function close() {
-    if (createRequest) {
-      createRequest.abort();
-      setBusy(false);
-      setCreateRequest(null);
-    }
+    if (activeRequest.current) return;
     setModal(null);
     setError("");
   }
@@ -2687,41 +3318,81 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
     return !dirty || window.confirm("Discard the current unsaved draft? It is only stored in this session.");
   }
 
-  function openDraft(next: Draft, modified: boolean) {
+  function openDraft(record: StoredReport) {
+    const next = restoreDraft(record.draft);
     setRemoval(null);
     setDraft(next);
     setSelectedId(next.specimens[0]?.id ?? "");
-    setDirty(modified);
+    setRevision(record.revision);
+    setDirty(false);
+    setSavedNotice(false);
+    setView("reports");
     setModal(null);
   }
 
-  async function create(data: object) {
-    if (!allowReplacement()) return;
-    const controller = new AbortController();
-    setCreateRequest(controller);
+  async function perform(action: () => Promise<void>) {
+    if (activeRequest.current) return;
+    activeRequest.current = true;
     setBusy(true);
     setError("");
     try {
-      const identifiers = await post<NewDraft>("/reports/drafts", data, controller.signal);
-      if (!controller.signal.aborted) openDraft(emptyDraft(identifiers), true);
-    } catch (error) {
-      if (!controller.signal.aborted) setError(errorMessage(error));
-    } finally {
-      if (!controller.signal.aborted) { setBusy(false); setCreateRequest(null); }
-    }
-  }
-
-  async function openExample() {
-    if (!allowReplacement()) return;
-    setBusy(true);
-    setError("");
-    try {
-      openDraft(exampleDraft(await api<Parameters<typeof exampleDraft>[0]>("/reports/example")), false);
+      await action();
     } catch (error) {
       setError(errorMessage(error));
     } finally {
+      activeRequest.current = false;
       setBusy(false);
     }
+  }
+
+  function create(data: object) {
+    if (!activeRequest.current && allowReplacement())
+      void perform(async () => openDraft(await post<StoredReport>("/reports/drafts", data)));
+  }
+
+  function openExample() {
+    if (!activeRequest.current && allowReplacement())
+      void perform(async () => openDraft(await post<StoredReport>("/reports/example", {})));
+  }
+
+  function openPatient(id: string) {
+    setModal(null);
+    void perform(async () => {
+      const [record, linkedReports] = await Promise.all([
+        api<PatientRecord>(`/patients/${id}`), api<ReportSummary[]>(`/patients/${id}/reports`),
+      ]);
+      function refresh(current: Draft): Draft {
+        return current.patientId !== record.id ? current : {
+          ...current, givenNames: [record.first_name, record.middle_names].filter(part => part?.trim()).join(" "),
+          familyName: record.last_name, birthDate: record.birth_date, sex: record.administrative_gender,
+          identifiers: [{ system: laboratoryIdentifierSystem, value: record.laboratory_identifier }, ...record.external_identifiers],
+        };
+      }
+      setDraft(current => current && refresh(current));
+      setRemoval(current => current && { ...current, draft: refresh(current.draft) });
+      setPatient(record);
+      setReports(linkedReports);
+      setView("patient");
+    });
+  }
+
+  function openReport(id: string) {
+    if (draft?.reportId === id) { setView("reports"); return; }
+    if (!activeRequest.current && allowReplacement())
+      void perform(async () => openDraft(await api<StoredReport>(`/reports/drafts/${id}`)));
+  }
+
+  function save() {
+    if (!draft || revision === undefined) return;
+    void perform(async () => {
+      const stored = await put<StoredReport>(`/reports/drafts/${draft.reportId}`, { draft: serializeDraft(draft), revision });
+      const canonical = restoreDraft(stored.draft);
+      setDraft(current => current === draft ? canonical : current);
+      setRevision(stored.revision);
+      setRemoval(current => current && { ...current, dirty: true });
+      setDirty(false);
+      setSavedNotice(true);
+    });
   }
 
   function update(edit: (draft: Draft) => Draft) {
@@ -2734,9 +3405,14 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
           ? { ...specimen, findingsReviewRequired: false } : specimen) };
     });
     setDirty(true);
+    setSavedNotice(false);
   }
 
-  function openNew() { setError(""); setModal("new"); }
+  function openNew() {
+    setError("");
+    if (view === "patient" && patient) setModal("new");
+    else setView("search");
+  }
 
   function focusSpecimen(id: string) {
     requestAnimationFrame(() => document.getElementById(id ? `select-specimen-${id}` : "add-specimen")?.focus());
@@ -2773,8 +3449,9 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
     <header className="topbar"><div className="topbar-inner">
       <a className="brand" href="#workspace" aria-label="PathoDesk"><Logo decorative /></a>
       <nav aria-label="Main navigation">
-        <a href="#workspace" aria-current="page"><Icon name="file" size={16} /> Reports</a>
-        <button type="button" disabled aria-label="Patients (unavailable)" title="Patient records are unavailable in this milestone"><Icon name="user" size={16} /> Patients <span className="coming-label">Unavailable</span></button>
+        <a href="#workspace" aria-current={view === "reports" ? "page" : undefined} onClick={() => { if (!busy) { setError(""); setView("reports"); } }}><Icon name="file" size={16} /> Reports</a>
+        <button type="button" disabled={busy} aria-current={view !== "reports" ? "page" : undefined}
+          onClick={() => { setError(""); setView("search"); }}><Icon name="user" size={16} /> Patients</button>
         <button type="button" onClick={() => setModal("library")}><Icon name="template" size={16} /> Templates</button>
         <button type="button" onClick={() => setModal("settings")}>Settings</button>
       </nav>
@@ -2783,16 +3460,22 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
     <main className="workspace" id="workspace">
       <div className="workspace-heading">
         <div><p className="breadcrumb">Reports{draft && <><Icon name="chevron" size={13} /> {draft.accession}</>}</p>
-          <h1>{draft ? "Report editor" : "Reports"}</h1>
-          {draft && <p className="workspace-subtitle">{draft.example ? "Synthetic example" : `Accession ${draft.accession}`}</p>}
+          <h1>{view === "search" ? "Patients" : view === "patient" && patient ? patientName(patient) : draft ? "Report editor" : "Reports"}</h1>
+          {view === "reports" && draft && <p className="workspace-subtitle">{draft.example ? "Synthetic example" : `Accession ${draft.accession}`}</p>}
         </div>
-        {draft && <div className="workspace-actions"><span className="draft-label">Draft</span>
+        {view === "reports" && draft && <div className="workspace-actions"><span className="draft-label">Draft</span>
+          {revision !== undefined && <button className="button secondary" onClick={save} disabled={busy || !dirty}>Save for this session</button>}
           <button className="button secondary" onClick={() => setModal("preview")}><Icon name="eye" size={17} /> Preview report</button>
         </div>}
       </div>
       <div className="session-notice"><Icon name="info" size={17} />
-        <p><strong>Temporary session.</strong> Use synthetic data only. Drafts are lost when this session resets.</p></div>
-      {!draft && <section className="panel welcome" aria-labelledby="welcome-title">
+        <p><strong>Temporary session.</strong> Use synthetic data only. Patients and saved reports are lost when the backend restarts.</p></div>
+      {view === "search" && <PatientSearch select={openPatient} register={() => setModal("register")} />}
+      {view === "patient" && patient && <PatientRecordView patient={patient} reports={reports} edit={() => setModal("editPatient")}
+        create={openNew} open={openReport} back={() => setView("search")} />}
+      {!modal && <ErrorText message={error} />}
+      {view === "reports" && savedNotice && !dirty && <p role="status">Saved for this session.</p>}
+      {view === "reports" && !draft && <section className="panel welcome" aria-labelledby="welcome-title">
         <span className="welcome-icon section-icon"><Icon name="file" size={28} /></span>
         <h2 id="welcome-title">Start a pathology report</h2>
         <p>Create a draft for a synthetic case or open an example with two specimens.</p>
@@ -2800,20 +3483,22 @@ export function App({ initialDraft = null }: { initialDraft?: Draft | null } = {
           <button className="button primary" onClick={openNew} disabled={busy}><Icon name="plus" size={16} /> New report</button>
           <button className="button secondary" onClick={openExample} disabled={busy}>Open synthetic example <Icon name="arrow" size={16} /></button>
         </div>
-        {!modal && <ErrorText message={error} />}
       </section>}
-      {removal && <div className="specimen-undo">
+      {view === "reports" && removal && <div className="specimen-undo">
         <p role="status">Specimen removed. Undo is available until the next draft edit.</p>
         <button type="button" className="button secondary" onClick={undoRemoval}>Undo removal</button>
       </div>}
-      {draft && <div className="workspace-grid">
+      {view === "reports" && draft && <div className="workspace-grid" inert={busy}>
         <Metadata draft={draft} selected={selected} select={setSelectedId} update={update} catalog={catalog}
-          add={() => setModal("specimen")} onSpecimenAction={(id, action) => setSpecimenAction({ id, action })} />
+          add={() => setModal("specimen")} onSpecimenAction={(id, action) => setSpecimenAction({ id, action })}
+          openPatient={revision === undefined ? undefined : () => openPatient(draft.patientId)} />
         <ReportEditor draft={draft} selected={selected} update={update} onTemplate={section =>
           setTarget({ specimenId: selected?.id ?? "", section })} />
       </div>}
     </main>
-    {modal === "new" && <NewReport close={close} create={create} pending={busy} error={error} />}
+    {modal === "new" && patient && <NewReport close={close} create={create} pending={busy} error={error} patient={patient} />}
+    {(modal === "register" || modal === "editPatient") && <PatientForm patient={modal === "editPatient" ? patient : undefined}
+      close={close} saved={openPatient} select={openPatient} />}
     {modal === "specimen" && draft && <AddSpecimen close={close} specimens={draft.specimens} add={specimen => {
       update(previous => ({ ...previous, specimens: [...previous.specimens, specimen] }));
       setSelectedId(specimen.id); close();
@@ -3304,6 +3989,12 @@ export function ReportPreview({ draft, close }: { draft: Draft; close: () => voi
 **Source** [`frontend/src/api.ts`](frontend/src/api.ts#L1)
 
 ```typescript
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly detail: unknown) {
+    super(message);
+  }
+}
+
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   let response: Response;
   try {
@@ -3314,12 +4005,13 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   }
   const data = await response.json().catch(() => null);
   if (!response.ok || data === null) {
-    if (typeof data?.detail === "string") throw new Error(data.detail);
+    if (typeof data?.detail === "string") throw new ApiError(data.detail, response.status, data.detail);
     if (Array.isArray(data?.detail)) {
       throw new Error(data.detail.map((issue: { loc: (string | number)[]; msg: string }) => {
         const field = issue.loc.at(-1);
         const labels: Record<string, string> = {
-          given_names: "First name", family_name: "Last name", reporting_pathologist: "Reporting pathologist",
+          given_names: "First name", family_name: "Last name", first_name: "First name", last_name: "Last name",
+          middle_names: "Middle names", reporting_pathologist: "Reporting pathologist",
           birth_date: "Date of birth", administrative_gender: "Sex",
           accession_number: "Accession number", requesting_service: "Requesting service", specimen_type: "Specimen type",
           requesting_physician: "Requesting physician", date_received: "Date received", fixative_preservation: "Fixative / preservation",
@@ -3331,7 +4023,8 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
         return field && field !== "body" ? `${labels[field] ?? String(field).replaceAll("_", " ")}: ${message}` : message;
       }).join("\n"));
     }
-    throw new Error("The local API could not complete this request. Check that the backend is running and try again.");
+    throw new ApiError("The local API could not complete this request. Check that the backend is running and try again.",
+      response.status, data?.detail);
   }
   return data as T;
 }
@@ -3343,6 +4036,10 @@ export function post<T>(path: string, body: unknown, signal?: AbortSignal): Prom
     body: JSON.stringify(body),
     signal,
   });
+}
+
+export function put<T>(path: string, body: unknown): Promise<T> {
+  return api<T>(path, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
 export const errorMessage = (error: unknown) =>
@@ -3369,6 +4066,10 @@ export const errorMessage = (error: unknown) =>
 
 The tables describe current properties. Column headings identify Python, TypeScript and wire names. A wire name with a `draft / clinical` distinction refers to two actual paths. `D` means the structural working draft, `C` the validated clinical representation. Required means a property or an invariant of the decoded object. Defaults listed here are backend model defaults unless marked editor. `—` means the field is absent from that representation. Field ownership, origin, storage, and persistence recommendation apply to each row as specified by its group and row notes. Proposed persistence describes information to consider during design.
 
+### Registered patient core and private fields
+
+`RegisteredPatient` owns the independent record. Required demographics are first name, last name and birth date. Optional registration fields are middle names, administrative sex, external identifiers, street and second address lines, postal code, city, region, country, telephone, email and multiline comments. System-managed fields are UUID, laboratory_identifier, created_at, modified_at and revision. The independent update operation preserves identity and associations. Optional identifiers remain unchanged when omitted from an update, and the UI sends the complete list when editing them. Private address, contact and comment fields remain in the canonical record only.
+
 ### Patient and identifiers
 
 Owned by the patient. Source [Python clinical model](pathodesk/models.py), [draft model](pathodesk/drafts.py), [editor](frontend/src/report.ts) and [mapping](frontend/src/draftSerialization.ts). Present in the active draft and in clinical projections. Recommend preserving all rows and identifier order or the eventual primary-selection policy. The ID is generated at creation, identifiers are entered or supplied by the backend, names and demographics are entered.
@@ -3377,7 +4078,7 @@ Owned by the patient. Source [Python clinical model](pathodesk/models.py), [draf
 | --- | --- | --- | --- | --- | --- |
 | Identity | id | patientId | patient.id | UUID | Required in both, no default, distinct from other entity IDs. |
 | Identifiers | identifiers | identifiers | patient.identifiers | ordered collection | D defaults empty; C requires at least one, unique system/value pairs. |
-| Namespace | system | system | patient.identifiers[].system | string | Required for each entry, absolute namespace URI. Initial value is the prototype hospital namespace. |
+| Namespace | system | system | patient.identifiers[].system | string | Required for each entry, absolute namespace URI. Registry projections include the generated laboratory namespace. |
 | Identifier value | value | value | patient.identifiers[].value | string | Required per entry, raw including blank in D; trimmed nonblank label in C, leading zeros retained. |
 | Given names | given_names | givenNames | patient.given_names | string | D defaults empty; C requires both name properties and a populated component, no line breaks. |
 | Family name | family_name | familyName | patient.family_name | string | Same as given names, full compound form retained. |
@@ -3438,7 +4139,7 @@ Legacy clinical ingress accepts `clinical_history`, `clinical_findings` and `dia
 
 ### Confirmed template contributions
 
-Source [draft contract](pathodesk/drafts.py), [TypeScript form and contribution](frontend/src/report.ts), [wire mapping](frontend/src/draftSerialization.ts), [location logic](frontend/src/templateText.ts). The report owns the collection; a contribution's content owner is the report or a particular specimen. Current storage is the active draft, round-tripped statelessly. All rows are absent from C. Recommend preserving the full confirmed response for future editable draft restoration. Collection defaults empty, fields required once an entry exists unless noted.
+Source [draft contract](pathodesk/drafts.py), [TypeScript form and contribution](frontend/src/report.ts), [wire mapping](frontend/src/draftSerialization.ts), [location logic](frontend/src/templateText.ts). The report owns the collection; a contribution's content owner is the report or a particular specimen. Current storage is the active draft and its saved backend session copy. Structural validation is stateless. All rows are absent from C. Recommend preserving the full confirmed response for future editable draft restoration. Collection defaults empty, fields required once an entry exists unless noted.
 
 | Meaning | Python | TypeScript | Wire | Type | Origin and validation |
 | --- | --- | --- | --- | --- | --- |
@@ -3479,7 +4180,7 @@ Source [template schema](pathodesk/templates.py), [HTTP requests](pathodesk/api.
 | Narrative program | narrative, pattern, when, when_all, ensure_terminal_punctuation | — | Ordered fallback groups with patterns referencing defined fields; optional conditions. |
 | Narrative formatting | placeholder formats: default, Words, span; conditional field and equals | — | Formats and conditions are library-authored. Punctuation flag defaults to false. |
 | Template request | template_version, template_specimen_name, section, specimen_type, anatomical_source, mode, selections | JSON body in dialog | Version and section required. Nullable context fields follow pair/name rules. Mode optional, selections default empty and must satisfy the definition. Request values transient. |
-| Draft creation request and response | patient_identifier, accession_number, specimen_identifier; report_id, patient_id, case_id, specimen_id | NewDraft and form fields | Request labels required; response contains allocated UUIDs and starting labels. The resulting records live in Draft. |
+| Draft creation request and response | CreateReport.patient_id, request_id, accession_number, specimen_identifier; StoredReport.draft, revision, created_at, modified_at | NewReport form and StoredReport | The request requires an existing patient and two starting labels. The backend allocates case, report and initial specimen IDs. |
 | API result envelopes | valid, report, text | response shapes at callers | Transient validation, generation or rendering responses. No separate clinical persistence. |
 | Reading preference | — | readingSize | comfortable default, compact/comfortable/large/extra-large. Browser localStorage key pathodesk.report-reading-size. Store as a preference if desired, separate from clinical records. |
 | Workflow state | — | selectedId, dirty, modal, target, removal, createRequest, busy, error, catalog | React session state, derived or user-driven. One temporary undo snapshot; recommend keeping transient. |
@@ -3505,17 +4206,19 @@ The clinical and draft models enforce distinct patient, case, specimen and repor
 
 | Information | Current location and lifetime |
 | --- | --- |
-| Patient, selected case, specimens and report findings | Active React draft, with fresh identities at creation. Wire representations are transient. |
-| Confirmed template contributions, unresolved review and optional expansion | Active draft. Full fidelity is available through the stateless draft contract. Backend validation returns data without retaining it. |
+| Registered patients, linked case and specimen identities and working reports | Backend PatientSession holds canonical patients and report aggregates. React holds one active working copy. StoredReport provides report timestamps and an independent revision. |
+| Confirmed template contributions, unresolved review and optional expansion | Active draft and saved StoredReport.draft. Stateless validation alone never saves. |
 | Clinical snapshot, response and preview | Per-request API data and the active preview state. Preview closes or becomes stale when its originating draft changes. |
 | Template definitions | Local JSON loaded into the backend process. Definitions persist as files and reload on backend restart; no historical version archive exists. |
 | Reader preference | Browser localStorage on the application origin. Survives refresh, browser closure and backend restart unless browser storage is cleared or unavailable. |
 | Removal undo, selection, dirty status, unconfirmed form and modal state | React session only. Removal undo expires on the next draft edit. Cancellation discards unconfirmed selections. |
 | Generated output and PDFs | Generation returns transient text; confirmed text lives in the draft. A saved PDF or printed copy exists outside the app if the user exports it. No export registry exists. |
 
-Refreshing or closing the page loses the unsaved draft, its working forms and temporary state. Loading a new draft replaces the old one after the existing discard warning where applicable. A backend-only restart does not erase the still-open React draft, but later validation and generation require a reachable backend and the installed template version. Restarting the whole application with a reloaded browser leaves only the local definitions, saved reading preference and any externally exported files.
+Refreshing or closing the page loses unsaved browser changes. Saved reports are searchable through their patient records until the backend process restarts. Visiting a patient or search view preserves the active work. Switching to another report warns before discarding unsaved changes. Backend restart removes all registered patients and stored reports. A stale browser copy cannot be saved into the new session.
 
 ## 15. Representative synthetic working draft
+
+This fixture exercises the standalone lossless legacy wire format. Registry-backed sessions add a laboratory identifier to the same patient projection and carry report revision metadata in the surrounding StoredReport envelope.
 
 Exact fixture from [tests/fixtures/report_draft.json](tests/fixtures/report_draft.json). It includes three live specimens, multiple identifiers, raw Unicode and multiline text, exact versions, unverified definition availability, manual text edits, all three range states and a report-owned historical context for removed Specimen D. Both runtime models and the browser round-trip were exercised.
 
@@ -3919,8 +4622,8 @@ Severity indicates current integrity impact. Category A would block conceptual d
 
 | ID | Classification / severity | Finding and evidence | Source | Status / phase | Decision before schema design? |
 | --- | --- | --- | --- | --- | --- |
-| B-01 | B / high | Namespace policy, laboratory-wide accession uniqueness, persistent numbering and patient lookup/deduplication require durable scope. Current uniqueness is per patient or case, and create allocates independent IDs without lookup. | [models.py](pathodesk/models.py), [api.py](pathodesk/api.py#L157), [roadmap](docs/roadmap.md) | Confirmed prototype limits. Decide during conceptual/database design; patient lookup UI later. | Decide business scopes before schema commitment. |
-| B-02 | B / high | Report cardinality per case, snapshot boundaries, referential integrity, transactional saves, timestamps, optimistic concurrency and specimen/identifier ordering require persistent rules. Draft is currently one selected case and all validation is request-local. | [drafts.py](pathodesk/drafts.py), [report.ts](frontend/src/report.ts), [api.py](pathodesk/api.py#L157) | Confirmed scope boundary. Database development. | Decide cardinality, ownership and snapshot boundaries during design. |
+| B-01 | B / high | Namespace policy, laboratory-wide accession uniqueness, durable numbering and production matching require durable scope. The session verifies existing patient references and offers a demographic duplicate warning without enforcing demographic uniqueness. | [models.py](pathodesk/models.py), [patients.py](pathodesk/patients.py), [roadmap](docs/roadmap.md) | Confirmed prototype limits. Decide during conceptual/database design. | Decide business scopes before schema commitment. |
+| B-02 | B / high | Report cardinality per case, snapshot boundaries, referential integrity, transactional saves, timestamps, optimistic concurrency and specimen/identifier ordering require durable rules. The session uses separate revisions and one case per working report. | [drafts.py](pathodesk/drafts.py), [patients.py](pathodesk/patients.py), [report.ts](frontend/src/report.ts) | Confirmed scope boundary. Database development. | Decide cardinality, ownership and snapshot boundaries during design. |
 | B-03 | B / high | Historical context can outlive a specimen. Define durable references without cascading away shared forms. Durable deletion, retention, restoration and removal semantics need legal/clinical policy before implementation. | [drafts.py](pathodesk/drafts.py), [report.ts](frontend/src/report.ts#L157), [requirements](docs/requirements.md) | Confirmed contract and deferred policy. Database/retention design. | Decide historical reference semantics during design. |
 | B-04 | B / high | Template version strings lack an archive or content pin for same-version edits. Define version retention and reference policy so historical responses remain available. | [api.py](pathodesk/api.py#L80), [TemplateDialog.tsx](frontend/src/TemplateDialog.tsx), [templates.py](pathodesk/templates.py) | Confirmed. Plan during database design and implement with future template management. | Plan durable version references during design. |
 | B-05 | B / medium | Legacy specimen type/site and catalog association are separate. Decide durable vocabulary, demographics, cross-specimen diagnoses, partial dates, clinical chronology, languages and locale when requirements are agreed. Existing dates are calendar values; no chronology constraints or new classification have been added. | [models.py](pathodesk/models.py), [roadmap](docs/roadmap.md) | Confirmed open decisions; effects depend on future requirements. | Identify extensibility needs during design. |
@@ -3932,6 +4635,9 @@ Severity indicates current integrity impact. Category A would block conceptual d
 | D-03 | D / low | Frontend restore expects a server-validated DTO; client-side checks cover only selected malformed fields. Direct callers must run structural API validation first. | [draftSerialization.ts](frontend/src/draftSerialization.ts#L85), [api.py](pathodesk/api.py#L167) | Confirmed interface precondition. Consider runtime client schemas when a real import/restore path is approved. | No. |
 
 ## 19. Regression testing
+
+Patient-centered package verification used the commands below. The baseline was 61 Python and 96 Playwright tests, with the production build passing. The final implementation passed 65 Python, 98 Playwright and 10 local narrative tests plus the TypeScript/Vite build. The typography regression now reopens the same saved report after reload to compare the same registered identity. The following table preserves the preceding Work Package 6 results.
+
 
 Commands run from the project root in PowerShell, both before edits and after the implementation/fixture updates.
 
@@ -3962,4 +4668,4 @@ New coverage rejects all three pairwise cross-kind UUID collisions at both clini
 
 The current contracts are sufficiently stable for conceptual design. No unresolved confirmed pre-database blocker was found after aligning cross-entity UUID validation. The future persistent design needs patients, all identifiers, selected-case records, specimen order and metadata, report identity and scoped raw findings, confirmed template responses and provenance, and unresolved specimen review state. Unconfirmed form inputs, current selection, undo, validation cache and print UI state should remain temporary unless a later requirement changes their purpose.
 
-Conceptual design still needs decisions about uniqueness scopes, report cardinality and snapshot ownership, transactional saves and concurrency, durable ordering, historical template references, deletion and retention, legacy attributes, and authorization extensibility. This document does not select a database technology, final schema, keys, indexes or migrations.
+The prototype establishes independent patients, one report per case in the current workflow and revision-checked temporary drafts. Conceptual design still needs durable numbering, identity matching, report cardinality and snapshot ownership, transactions and editing leases, history, historical identifiers, template references, retention, organizations and authorization. This document does not select a database technology, final schema, keys, indexes or migrations.

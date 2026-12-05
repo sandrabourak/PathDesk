@@ -1,16 +1,12 @@
+import { newReportForm, registerPatient } from "./patientWorkflow";
 import { expect, test } from "@playwright/test";
 
 for (const service of ["Synthetic referral clinic", ""]) {
   test(`new report validates and prints with ${service ? "a custom" : "an empty"} requesting service`, async ({ page }, testInfo) => {
     await page.goto("/");
-    await page.getByRole("banner").getByRole("button", { name: "New report" }).click();
-    const creation = page.getByRole("dialog", { name: "New report" });
-    await creation.getByLabel("Patient identifier").fill("SYN-SERVICE-P");
-    await creation.getByLabel("Case identifier or accession number").fill("SYN-SERVICE-CASE");
-    await creation.getByLabel("Initial specimen identifier").fill("S1");
+    await registerPatient(page, "Synthetic", service ? "Custom referral" : "Empty referral");
+    const creation = await newReportForm(page, "SYN-SERVICE-CASE", "S1");
     await creation.getByRole("button", { name: "Create", exact: true }).click();
-    await page.getByLabel("First name").fill("Synthetic");
-    await page.getByLabel("Last name").fill("Referral");
     await page.getByRole("combobox", { name: "Specimen name" }).fill("Synthetic specimen");
     await page.getByLabel("Reporting pathologist").fill("Dr. Example");
     await page.getByLabel("Requesting service").fill(service);
@@ -47,8 +43,14 @@ test("A4 preview and PDF share document typography and paginate long findings", 
   await page.getByRole("button", { name: "Remove specimen" }).click();
   const removal = page.getByRole("dialog", { name: "Remove specimen" });
   await removal.getByRole("button", { name: "Remove specimen" }).click();
-  await page.getByLabel("First name").fill("Synthetic Very Long Forename");
-  await page.getByLabel("Last name").fill("Example-Familyname-With-Several-Established-Components");
+  await page.getByRole("button", { name: "Open patient record" }).click();
+  await page.getByRole("button", { name: "Edit patient details" }).click();
+  const demographics = page.getByRole("dialog", { name: "Edit patient details" });
+  await demographics.getByLabel("First name").fill("Synthetic Very Long Forename");
+  await demographics.getByLabel("Last name").fill("Example-Familyname-With-Several-Established-Components");
+  await demographics.getByRole("button", { name: "Save patient details" }).click();
+  await expect(page.getByRole("heading", { name: "Synthetic Very Long Forename Example-Familyname-With-Several-Established-Components" })).toBeVisible();
+  await page.getByRole("link", { name: "Reports" }).click();
   await page.getByLabel("Requesting service").fill("Synthetic consultation service");
   await page.getByRole("combobox", { name: "Specimen name" }).fill(
     "Synthetic gastric specimen with a deliberately long descriptive name",
@@ -143,15 +145,11 @@ test("a delayed validation cannot make a replacement draft printable", async ({ 
   await expect(page.locator("#root")).toBeHidden();
   await page.emulateMedia({ media: "screen" });
   await dialog.getByRole("button", { name: "Back to report" }).click();
-  await page.getByRole("banner").getByRole("button", { name: "New report" }).click();
-  const creation = page.getByRole("dialog", { name: "New report" });
-  await creation.getByLabel("Patient identifier").fill("SYN-PREVIEW-NEW");
-  await creation.getByLabel("Case identifier or accession number").fill("SYN-PREVIEW-NEW-CASE");
-  await creation.getByLabel("Initial specimen identifier").fill("A");
+  await registerPatient(page, "Synthetic", "Preview replacement");
+  const creation = await newReportForm(page, "SYN-PREVIEW-NEW-CASE");
   page.once("dialog", dialog => dialog.accept());
   await creation.getByRole("button", { name: "Create", exact: true }).click();
   await expect(creation).toHaveCount(0);
-  await page.getByLabel("First name").fill("Synthetic replacement");
   await page.getByRole("combobox", { name: "Specimen name" }).fill("Synthetic replacement specimen");
   await page.getByLabel("Reporting pathologist").fill("Dr. Example");
   await page.getByLabel("Comments", { exact: true }).fill("Synthetic current draft.");

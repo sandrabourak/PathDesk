@@ -1,3 +1,4 @@
+import { newReportForm, registerPatient } from "./patientWorkflow";
 import { expect, test, type Page } from "@playwright/test";
 
 async function openExample(page: Page) {
@@ -73,25 +74,18 @@ test("template headers reflect the section and current specimen", async ({ page 
   }
 });
 
-test("creates a report, edits patient and two specimens, and previews the complete draft", async ({ page }) => {
+test("creates a report, edits two specimens for a registered patient, and previews the complete draft", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("button", { name: /Patients/ })).toBeDisabled();
-  await page.getByRole("banner").getByRole("button", { name: "New report" }).click();
-  const creation = page.getByRole("dialog", { name: "New report" });
-  await creation.getByLabel("Patient identifier").fill("SYN-P-02");
-  await creation.getByLabel("Case identifier or accession number").fill("SYN-CASE-05");
-  await creation.getByLabel("Initial specimen identifier").fill("A");
+  await registerPatient(page, "Synthetic", "de l’Étoile 山田", "Anne-Marie", "unknown");
+  const creation = await newReportForm(page, "SYN-CASE-05");
   const created = page.waitForResponse(response => response.url().endsWith("/api/reports/drafts") && response.status() === 201);
   await creation.getByRole("button", { name: "Create", exact: true }).click();
-  const { report_id: reportId } = await (await created).json();
+  const { draft: { id: reportId } } = await (await created).json();
   await expect(page.getByRole("heading", { name: "Report editor" })).toBeVisible();
   await page.getByRole("button", { name: "Preview report" }).click();
-  await expect(page.getByRole("alert")).toContainText("Patient name");
+  await expect(page.getByRole("alert")).toBeVisible();
   await page.getByRole("button", { name: "Back to report" }).click();
-  await page.getByLabel("First name").fill("Synthetic Anne-Marie");
-  await page.getByLabel("Last name").fill("de l’Étoile 山田");
-  await page.getByLabel("Date of birth").fill("1980-05-12");
-  await page.getByLabel("Sex (administrative)").selectOption("unknown");
+  await expect(page.getByLabel("Full patient name")).toHaveAttribute("readonly", "");
   await page.getByRole("combobox", { name: "Specimen name" }).fill("Gastric antrum biopsy");
   await page.getByRole("option", { name: "Gastric antrum biopsy", exact: true }).click();
   await page.getByLabel("Collection date").fill("2026-01-15");
@@ -399,14 +393,12 @@ test("warns before replacing an unsaved draft and exposes the read-only library"
   const library = page.getByRole("dialog", { name: "Template library" });
   await expect(library.getByText("General gastrointestinal mucosal biopsy - gross description", { exact: true })).toBeVisible();
   await library.getByRole("button", { name: "Close library" }).click();
-  await page.getByRole("button", { name: "New report" }).click();
-  const creation = page.getByRole("dialog", { name: "New report" });
-  await creation.getByLabel("Patient identifier").fill("SYN-NEXT");
-  await creation.getByLabel("Case identifier or accession number").fill("SYN-CASE-NEXT");
-  await creation.getByLabel("Initial specimen identifier").fill("A");
+  await page.getByRole("button", { name: "Open patient record" }).click();
+  const creation = await newReportForm(page, "SYN-CASE-NEXT");
   page.once("dialog", dialog => { expect(dialog.message()).toMatch(/Discard the current unsaved draft/); return dialog.dismiss(); });
   await creation.getByRole("button", { name: "Create", exact: true }).click();
   await creation.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("link", { name: "Reports" }).click();
   await expect(page.getByLabel("Comments", { exact: true })).toHaveValue("Synthetic unsaved change.");
 });
 

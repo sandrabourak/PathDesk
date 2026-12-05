@@ -1,0 +1,228 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { api, ApiError, errorMessage, post, put } from "./api";
+import type { SerializedReportDraft } from "./draftSerialization";
+import { administrativeSexLabels, type AdministrativeSex, type Identifier } from "./report";
+import { ErrorText, Field, Modal } from "./ui";
+
+const demographics = [
+  ["street_address", "Street address"], ["address_line_2", "Additional address line"],
+  ["postal_code", "Postal code"], ["city", "City"], ["region", "State, region or province"],
+  ["country", "Country"], ["telephone", "Telephone"], ["email", "Email"],
+] as const;
+
+export type PatientRecord = {
+  id: string; laboratory_identifier: string; first_name: string; middle_names: string | null;
+  last_name: string; birth_date: string; administrative_gender: AdministrativeSex | null;
+  external_identifiers: Identifier[]; comments: string | null;
+  revision: number; created_at: string; modified_at: string;
+} & Record<typeof demographics[number][0], string | null>;
+
+type PatientSummary = {
+  id: string; display_name: string; laboratory_identifier: string; birth_date: string;
+  administrative_gender: AdministrativeSex | null; report_count: number;
+};
+
+export type ReportSummary = {
+  id: string; accession_number: string; report_date: string | null; created_at: string;
+  specimen_names: string[]; reporting_pathologist: string;
+};
+
+export type StoredReport = { draft: SerializedReportDraft; revision: number; created_at: string; modified_at: string };
+
+export function patientName(patient: PatientRecord): string {
+  return [patient.first_name, patient.middle_names, patient.last_name].filter(part => part?.trim()).join(" ");
+}
+
+function displayDate(date: string): string {
+  return date.slice(0, 10).split("-").reverse().join("/");
+}
+
+function PatientMatchesList({ patients, select, disabled }: {
+  patients: PatientSummary[]; select: (id: string) => void; disabled?: boolean;
+}) {
+  return <ul className="patient-results">{patients.map(patient => <li key={patient.id}>
+    <button type="button" className="button secondary" disabled={disabled} onClick={() => select(patient.id)}>{patient.display_name}</button>
+    <p>{patient.laboratory_identifier} · {displayDate(patient.birth_date)}
+      {patient.administrative_gender && ` · ${administrativeSexLabels[patient.administrative_gender]}`}
+      { ` · ${patient.report_count} ${patient.report_count === 1 ? "report" : "reports"}` }</p>
+  </li>)}</ul>;
+}
+
+export function PatientSearch({ select, register }: { select: (id: string) => void; register: () => void }) {
+  const [submitted, setSubmitted] = useState({ query: "" });
+  const [patients, setPatients] = useState<PatientSummary[] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    setPatients(null);
+    setError("");
+    api<PatientSummary[]>(`/patients?${new URLSearchParams({ q: submitted.query })}`, { signal: controller.signal })
+      .then(items => { if (!controller.signal.aborted) setPatients(items); })
+      .catch(cause => { if (!controller.signal.aborted) setError(errorMessage(cause)); });
+    return () => controller.abort();
+  }, [submitted]);
+
+  return <section className="panel patient-panel" aria-label="Patient search">
+    <form className="form-stack" onSubmit={event => {
+      event.preventDefault();
+      setSubmitted({ query: String(new FormData(event.currentTarget).get("query") ?? "") });
+    }}>
+      <Field label="Search patients"><input name="query" type="search" placeholder="Name, identifier or date of birth (YYYY-MM-DD)" /></Field>
+      <div className="workspace-actions"><button className="button primary">Search</button>
+        <button className="button secondary" type="button" onClick={register}>Register new patient</button></div>
+    </form>
+    <ErrorText message={error} />
+    {!patients && !error && <p role="status">Searching patients…</p>}
+    {patients?.length === 0 && <p role="status">No matching patients.</p>}
+    {patients && <PatientMatchesList patients={patients} select={select} />}
+  </section>;
+}
+
+export function PatientRecordView({ patient, reports, edit, create, open, back }: {
+  patient: PatientRecord; reports: ReportSummary[]; edit: () => void; create: () => void;
+  open: (id: string) => void; back: () => void;
+}) {
+  const detail = [[ "Patient identifier", patient.laboratory_identifier ], ["Date of birth", displayDate(patient.birth_date)],
+    ["Sex (administrative)", patient.administrative_gender && administrativeSexLabels[patient.administrative_gender]],
+    ...demographics.map(([key, label]) => [label, patient[key]]), ["Patient comments", patient.comments]];
+  return <div className="form-stack">
+    <section className="panel patient-panel" aria-label="Patient details">
+      <div className="workspace-actions"><button type="button" className="button secondary" onClick={back}>Back to patient search</button>
+        <button type="button" className="button secondary" onClick={edit}>Edit patient details</button>
+        <button type="button" className="button primary" onClick={create}>Create new report</button></div>
+      <dl className="patient-details">{detail.map(([label, value]) => value && <div key={label}>
+        <dt>{label}</dt><dd>{value}</dd></div>)}
+        {patient.external_identifiers.map(item => <div key={JSON.stringify([item.system, item.value])}>
+          <dt>External identifier · {item.system}</dt><dd>{item.value}</dd></div>)}
+      </dl>
+    </section>
+    <section className="panel patient-panel" aria-label="Pathology reports">
+      <h2>Pathology reports</h2>
+      {reports.length === 0 && <p>No reports for this patient.</p>}
+      <ul className="patient-results">{reports.map(report => <li key={report.id}>
+        <button type="button" className="button secondary" onClick={() => open(report.id)}>Open report {report.accession_number}</button>
+        <p>{displayDate(report.report_date ?? report.created_at)}
+          {report.specimen_names.length > 0 && ` · ${report.specimen_names.join(", ")}`}
+          {report.reporting_pathologist && ` · ${report.reporting_pathologist}`}</p>
+      </li>)}</ul>
+    </section>
+  </div>;
+}
+
+export function PatientForm({ patient, close, saved, select }: {
+  patient?: PatientRecord; close: () => void; saved: (id: string) => void; select: (id: string) => void;
+}) {
+  const [identifiers, setIdentifiers] = useState(() => (patient?.external_identifiers ?? [])
+    .map(item => ({ ...item, key: crypto.randomUUID() })));
+  const [dirty, setDirty] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [matches, setMatches] = useState<PatientSummary[]>([]);
+  const requestId = useRef(crypto.randomUUID());
+  const submitting = useRef(false);
+
+  function changed() {
+    setDirty(true);
+    setMatches([]);
+    setError("");
+  }
+
+  function cancel() {
+    if (!pending && (!dirty || window.confirm("Discard unsaved patient details?"))) close();
+  }
+
+  useEffect(() => {
+    if (!dirty) return;
+    function warn(event: BeforeUnloadEvent) { event.preventDefault(); event.returnValue = ""; }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitting.current) return;
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    const confirming = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "distinct";
+    const payload = {
+      ...values, middle_names: values.middle_names || null, administrative_gender: values.administrative_gender || null,
+      comments: values.comments || null, external_identifiers: identifiers.map(({ system, value }) => ({ system, value })),
+      confirmed_matches: confirming ? matches.map(match => match.id) : [],
+      ...Object.fromEntries(demographics.map(([key]) => [key, String(values[key] ?? "").trim() ? values[key] : null])),
+    };
+    submitting.current = true;
+    setPending(true);
+    setError("");
+    try {
+      const record = patient
+        ? await put<PatientRecord>(`/patients/${patient.id}`, { ...payload, revision: patient.revision })
+        : await post<PatientRecord>("/patients", { ...payload, request_id: requestId.current });
+      saved(record.id);
+    } catch (cause) {
+      const detail = cause instanceof ApiError ? cause.detail as { code?: string; matches?: PatientSummary[] } : null;
+      if (detail?.code === "potential_duplicates" && detail.matches) setMatches(detail.matches);
+      else setError(errorMessage(cause));
+    } finally {
+      submitting.current = false;
+      setPending(false);
+    }
+  }
+
+  function identifierChange(key: string, field: keyof Identifier, value: string) {
+    setIdentifiers(previous => previous.map(item => item.key === key ? { ...item, [field]: value } : item));
+    changed();
+  }
+
+  return <Modal title={patient ? "Edit patient details" : "Register patient"} close={cancel} size="preview-modal">
+    <form onSubmit={submit} onChange={changed}>
+      <div className="modal-scroll form-stack">
+        <fieldset disabled={pending} className="patient-fields form-stack">
+          <legend>Patient identity</legend>
+          <Field label="First name"><input name="first_name" required defaultValue={patient?.first_name} /></Field>
+          <Field label="Middle names"><input name="middle_names" defaultValue={patient?.middle_names ?? ""} /></Field>
+          <Field label="Last name"><input name="last_name" required defaultValue={patient?.last_name} /></Field>
+          <Field label="Date of birth"><input name="birth_date" type="date" required defaultValue={patient?.birth_date} /></Field>
+          <Field label="Sex (administrative)"><select name="administrative_gender" defaultValue={patient?.administrative_gender ?? ""}>
+            <option value="">Unspecified</option>
+            {Object.entries(administrativeSexLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+          </select></Field>
+          <p className="fine-print">First name, last name and date of birth are required.</p>
+        </fieldset>
+        <fieldset className="patient-fields form-stack" disabled={pending}>
+          <legend>External identifiers</legend>
+          {identifiers.map((item, index) => <div className="form-stack" key={item.key}>
+            <Field label={`Identifier namespace ${index + 1}`}><input placeholder="urn:example:referrer" required
+              value={item.system} onChange={event => identifierChange(item.key, "system", event.target.value)} /></Field>
+            <Field label={`External identifier ${index + 1}`}><input required value={item.value}
+              onChange={event => identifierChange(item.key, "value", event.target.value)} /></Field>
+            <button type="button" className="button secondary" onClick={() => {
+              setIdentifiers(previous => previous.filter(entry => entry.key !== item.key)); changed();
+            }}>Remove external identifier {index + 1}</button>
+          </div>)}
+          <button type="button" className="button secondary" onClick={() => {
+            setIdentifiers(previous => [...previous, { key: crypto.randomUUID(), system: "", value: "" }]); changed();
+          }}>Add external identifier</button>
+        </fieldset>
+        <details><summary>Additional demographics</summary>
+          <fieldset className="patient-fields form-stack" disabled={pending}>
+            {demographics.map(([key, label]) => <Field label={label} key={key}><input name={key}
+              type={key === "email" ? "email" : key === "telephone" ? "tel" : "text"}
+              defaultValue={patient?.[key] ?? ""} /></Field>)}
+          </fieldset>
+        </details>
+        <Field label="Patient comments"><textarea name="comments" disabled={pending} rows={3} defaultValue={patient?.comments ?? ""} /></Field>
+        <ErrorText message={error} />
+        {matches.length > 0 && <section className="form-stack" aria-label="Potential duplicates">
+          <p role="alert">Potential duplicate. Review the matching records before proceeding.</p>
+          <PatientMatchesList patients={matches} select={select} disabled={pending} />
+        </section>}
+      </div>
+      <footer className="modal-footer">
+        <button type="button" className="button secondary" onClick={cancel} disabled={pending}>Cancel</button>
+        <button className="button primary" disabled={pending}>{patient ? "Save patient details" : "Register patient"}</button>
+        {matches.length > 0 && <button className="button secondary" value="distinct" disabled={pending}>
+          Confirm this is a different person
+        </button>}
+      </footer>
+    </form>
+  </Modal>;
+}

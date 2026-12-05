@@ -3,23 +3,41 @@
 import re
 from decimal import Decimal
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from .__main__ import build_example_report
 from .drafts import RecordedLabel, ReportDraft
-from .models import Label, PathologyReport, PatientIdentifier, RecordModel
+from .models import Label, PathologyReport, RecordModel
+from .patients import (
+    CreateReport, PatientMatches, PatientSession, PatientSummary, RegisterPatient, RegisteredPatient,
+    ReportSummary, SaveReport, SessionConflict, SessionMissing, StoredReport, UpdatePatient,
+)
 from .reporting import render_report
 from .templates import OutputMode, SpecimenName, Template, TemplateSection, generate_text, load_templates
 
-IDENTIFIER_SYSTEM = "https://pathodesk.example/mrn"
 DECIMAL_INPUT = re.compile(r"[+-]?(?:[0-9]{1,32}(?:\.[0-9]{0,32})?|\.[0-9]{1,32})")
 
 
 app = FastAPI(title="PathoDesk local API")
 library = load_templates()
+session = PatientSession()
+
+
+@app.exception_handler(SessionMissing)
+def missing_record(_: Request, error: SessionMissing) -> JSONResponse:
+    return JSONResponse(status_code=404, content={"detail": error.args[0]})
+
+
+@app.exception_handler(SessionConflict)
+def record_conflict(_: Request, error: SessionConflict) -> JSONResponse:
+    detail = str(error)
+    if isinstance(error, PatientMatches):
+        detail = {"code": "potential_duplicates", "matches": [item.model_dump(mode="json") for item in error.matches]}
+    return JSONResponse(status_code=409, content={"detail": detail})
 
 
 def specimen_catalog(templates: dict[str, Template]) -> list[SpecimenName]:
@@ -35,22 +53,6 @@ def specimen_catalog(templates: dict[str, Template]) -> list[SpecimenName]:
 @app.get("/api/specimen-names")
 def list_specimen_names() -> list[SpecimenName]:
     return specimen_catalog(library)
-
-
-class DraftIdentifiers(RecordModel):
-    patient_identifier: Label
-    accession_number: Label
-    specimen_identifier: Label
-
-
-class DraftCreated(RecordModel):
-    report_id: UUID
-    patient_id: UUID
-    patient_identifier: PatientIdentifier
-    case_id: UUID
-    accession_number: Label
-    specimen_id: UUID
-    specimen_identifier: Label
 
 
 class TemplateRequest(RecordModel):
@@ -155,13 +157,43 @@ def generate_template(template_id: str, request: TemplateRequest) -> dict[str, s
 
 
 @app.post("/api/reports/drafts", status_code=201)
-def create_draft(request: DraftIdentifiers) -> DraftCreated:
-    return DraftCreated(
-        report_id=uuid4(), patient_id=uuid4(),
-        patient_identifier=PatientIdentifier(system=IDENTIFIER_SYSTEM, value=request.patient_identifier),
-        case_id=uuid4(), accession_number=request.accession_number,
-        specimen_id=uuid4(), specimen_identifier=request.specimen_identifier,
-    )
+def create_draft(request: CreateReport) -> StoredReport:
+    return session.create_report(request)
+
+
+@app.post("/api/patients", status_code=201)
+def register_patient(request: RegisterPatient) -> RegisteredPatient:
+    return session.register(request)
+
+
+@app.get("/api/patients")
+def search_patients(q: str = "") -> list[PatientSummary]:
+    return session.search(q)
+
+
+@app.get("/api/patients/{patient_id}")
+def get_patient(patient_id: UUID) -> RegisteredPatient:
+    return session.patient(patient_id)
+
+
+@app.put("/api/patients/{patient_id}")
+def update_patient(patient_id: UUID, request: UpdatePatient) -> RegisteredPatient:
+    return session.update_patient(patient_id, request)
+
+
+@app.get("/api/patients/{patient_id}/reports")
+def patient_reports(patient_id: UUID) -> list[ReportSummary]:
+    return session.reports(patient_id)
+
+
+@app.get("/api/reports/drafts/{report_id}")
+def get_draft(report_id: UUID) -> StoredReport:
+    return session.report(report_id)
+
+
+@app.put("/api/reports/drafts/{report_id}")
+def save_draft(report_id: UUID, request: SaveReport) -> StoredReport:
+    return session.save_report(report_id, request)
 
 
 @app.post("/api/reports/drafts/validate")
@@ -182,16 +214,47 @@ def example_report() -> PathologyReport:
     return PathologyReport.model_validate(data)
 
 
+@app.post("/api/reports/example", status_code=201)
+def open_example() -> StoredReport:
+    report = example_report()
+    patient = report.patient.model_dump(exclude={"cases"})
+    case = report.case.model_dump(exclude={"specimens"})
+    findings = {item.specimen_id: item for item in report.specimen_findings}
+    specimens = []
+    for specimen in report.case.specimens:
+        sections = findings[specimen.id].model_dump(exclude={"specimen_id"}) if specimen.id in findings else {}
+        specimens.append({**specimen.model_dump(), "specimen_name": specimen.specimen_name or "",
+                          "sections": {key: value or "" for key, value in sections.items()}})
+    draft = ReportDraft.model_validate({
+        "id": report.id, "patient": patient, "case": {**case, "specimens": specimens},
+        "reporting_pathologist": report.reporting_pathologist, "is_example": True,
+        "sections": {"clinical_information": report.clinical_information or "", "comments": report.comments or ""},
+    })
+    return session.example(draft)
+
+
 class ValidatedReport(RecordModel):
     valid: Literal[True] = True
     report: PathologyReport
 
 
+def canonical_report(report: PathologyReport) -> PathologyReport:
+    try:
+        draft = session.report(report.id).draft
+    except SessionMissing:
+        # Standalone validation and rendering of legacy synthetic snapshots.
+        return report
+    if (report.patient.id, report.case_id) != (draft.patient.id, draft.case.id):
+        raise SessionConflict("A report cannot be reassigned to another patient or case.")
+    patient = {**draft.patient.model_dump(), "cases": [report.case.model_dump()]}
+    return PathologyReport.model_validate({**report.model_dump(), "patient": patient})
+
+
 @app.post("/api/reports/validate")
 def validate_report(report: PathologyReport) -> ValidatedReport:
-    return ValidatedReport(report=report)
+    return ValidatedReport(report=canonical_report(report))
 
 
 @app.post("/api/reports/preview")
 def preview_report(report: PathologyReport) -> dict[str, str]:
-    return {"text": render_report(report)}
+    return {"text": render_report(canonical_report(report))}

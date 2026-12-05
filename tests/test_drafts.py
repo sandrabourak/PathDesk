@@ -70,16 +70,13 @@ class ReportDraftTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.validate(draft)).status_code, 200)
 
     async def test_incomplete_draft_and_duplicate_display_labels_are_accepted(self):
-        ids = await self.client.post("/api/reports/drafts", json={
-            "patient_identifier": "000012", "accession_number": "SYN-INCOMPLETE", "specimen_identifier": "A",
-        })
-        self.assertEqual(ids.status_code, 201)
-        created = ids.json()
+        created = self.complete
         draft = {
-            "id": created["report_id"],
-            "patient": {"id": created["patient_id"], "identifiers": [{**created["patient_identifier"], "value": ""}]},
-            "case": {"id": created["case_id"], "specimens": [
-                {"id": created["specimen_id"], "expanded_findings": ["immunohistochemistry"]},
+            "id": created["id"],
+            "patient": {"id": created["patient"]["id"], "identifiers": [
+                {**created["patient"]["identifiers"][0], "value": ""}]},
+            "case": {"id": created["case"]["id"], "specimens": [
+                {"id": created["case"]["specimens"][0]["id"], "expanded_findings": ["immunohistochemistry"]},
                 {"id": self.complete["case"]["specimens"][1]["id"]},
             ]},
         }

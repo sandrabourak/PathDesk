@@ -83,7 +83,7 @@ test("working draft round-trips through the backend and restores confirmed templ
   await expect(page.getByText("Review retained findings for Specimen A.")).toBeVisible();
   await expect(page.getByRole("button", { name: /Specimen A$/ })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel("Patient identifier")).toHaveValue("000012");
-  await page.getByLabel("Patient identifier").fill("000078");
+  await expect(page.getByLabel("Patient identifier")).toHaveAttribute("readonly", "");
   const expected = updatePrimaryPatientIdentifier(restored, "000078");
   expect(expected.identifiers).toEqual([fixture.patient.identifiers[0], { ...fixture.patient.identifiers[1], value: "000078" }]);
   const generation = page.waitForRequest(item => item.url().endsWith("/generate"));
@@ -97,8 +97,8 @@ test("working draft round-trips through the backend and restores confirmed templ
   await expect(page.getByRole("textbox", { name: "Molecular studies", exact: true })).toHaveValue("");
   const payload = page.waitForRequest(item => item.url().endsWith("/api/reports/validate"));
   await page.getByRole("button", { name: "Preview report" }).click();
-  expect((await payload).postDataJSON().patient.identifiers).toEqual(expected.identifiers);
-  await expect(page.getByRole("dialog", { name: "Report preview" }).locator(".report-preview")).toContainText("000078");
+  expect((await payload).postDataJSON().patient.identifiers).toEqual(restored.identifiers);
+  await expect(page.getByRole("dialog", { name: "Report preview" }).locator(".report-preview")).toContainText("000012");
 });
 
 test("incomplete zero-specimen draft restores independently of clinical validation", async ({ request, page }) => {

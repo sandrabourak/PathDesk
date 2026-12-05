@@ -1,13 +1,11 @@
+import { newReportForm, registerPatient } from "./patientWorkflow";
 import { expect, test } from "@playwright/test";
 
 test("case and specimen fields stay independent and only populated findings print", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 800 });
   await page.goto("/");
-  await page.getByRole("banner").getByRole("button", { name: "New report" }).click();
-  const creation = page.getByRole("dialog", { name: "New report" });
-  await creation.getByLabel("Patient identifier").fill("SYN-FIELDS-P");
-  await creation.getByLabel("Case identifier or accession number").fill("SYN-FIELDS-C");
-  await creation.getByLabel("Initial specimen identifier").fill("A");
+  await registerPatient(page, "Synthetic", "Clinical fields");
+  const creation = await newReportForm(page, "SYN-FIELDS-C");
   await creation.getByRole("button", { name: "Create", exact: true }).click();
   const physician = page.getByLabel("Requesting physician");
   const received = page.getByLabel("Date received");
@@ -26,7 +24,6 @@ test("case and specimen fields stay independent and only populated findings prin
   await expect(physician).toHaveValue("");
   await expect(received).toHaveValue("");
   await expect(preservation).toHaveValue("");
-  await page.getByLabel("First name").fill("Synthetic");
   await name.fill("Synthetic specimen A");
   await page.getByLabel("Reporting pathologist").fill("Dr. Example");
   await previewButton.click();

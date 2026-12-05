@@ -1,3 +1,4 @@
+import { newReportForm, registerPatient } from "./patientWorkflow";
 import { readdirSync, readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
@@ -37,11 +38,8 @@ for (const template of catalog) {
     const field = required ?? available.find(element => element.kind === preferredKind) ?? available[0];
     expect(field).toBeDefined();
     await page.goto("/");
-    await page.getByRole("banner").getByRole("button", { name: "New report" }).click();
-    const creation = page.getByRole("dialog", { name: "New report" });
-    await creation.getByLabel("Patient identifier").fill("SYN-G085");
-    await creation.getByLabel("Case identifier or accession number").fill("SYN-G085-01");
-    await creation.getByLabel("Initial specimen identifier").fill("A");
+    await registerPatient(page, "Synthetic catalog", template.id);
+    const creation = await newReportForm(page, "SYN-G085-01");
     await creation.getByRole("button", { name: "Create", exact: true }).click();
     const specimenName = template.applicability.specimen_names[0].name;
     await page.getByRole("combobox", { name: "Specimen name" }).fill(specimenName);
