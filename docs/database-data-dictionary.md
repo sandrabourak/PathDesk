@@ -1,7 +1,7 @@
 # PathoDesk — Logical Database Data Dictionary
 
 **Phase 7, Step 3 — Design tables and columns**
-Status: Documented and reviewed against the prototype. Column definitions and key candidates are proposed.
+Status: Documented and reviewed against the prototype. Column definitions are proposed. See the [Step 4 key design](database-keys.md) for logical primary and foreign keys.
 Basis: [approved conceptual ERD](database-erd.md), [requirements](requirements.md), [prototype inventory](../DATABASE_DESIGN_CONTEXT.md), and the clinical, patient, draft and template models on `codex-dev`.
 
 This document specifies 20 physical table candidates and one embedded logical entity. It does not implement a database or select a database technology. Use synthetic data exclusively until clinical security and privacy safeguards are verified.
@@ -9,7 +9,7 @@ This document specifies 20 physical table candidates and one embedded logical en
 ## Conventions
 
 - UUID: permanent internal identity; STRING: textual labels and identifiers; TEXT: narrative; INTEGER: whole number; BOOLEAN: true/false; DATE: calendar date; TIMESTAMP: timezone-aware date/time; ENUM: controlled values; JSON: structured data.
-- Required means a value must exist, not necessarily that the user enters it manually. PK and FK are preliminary primary and foreign key candidates, to be formalized in Step 4.
+- Required means a value must exist. It can be entered or supplied by the system under the documented rules. PK and FK identify logical primary and foreign keys.
 - Conditional attribution references may be nullable during the synthetic prototype before user management exists; require attributable users when the relevant clinical workflow is implemented.
 - Server-generated identifiers and timestamps are not manually editable. Tables use plural snake_case and columns use snake_case. Exact defaults, lengths, indexes and constraints belong to subsequent steps.
 - **Yes** means non-null and **No** means nullable. **Conditional** means a value is required when the stated attribution or workflow applies. Reference fields reuse the target identity. The server allocates new row UUIDs, lease and change-group identifiers, records timezone-aware operation timestamps at the corresponding transitions, and manages revisions. Preserve already allocated patient, case, specimen, report and contribution identities across edits and round-trips. Business identifier and version numbering policies remain open.
@@ -512,8 +512,12 @@ Still deferred: formal keys, numbering formats and uniqueness scopes, constraint
 | Template definitions and contributions | The [template model](../pathodesk/templates.py) provides the string ID, version, section, source, clinical review status and licensing. The database UUID and hash are storage metadata. Archive the exact resolved definition used at generation and preserve historical contribution values and ranges. Store the archive association in the durable representation outside the strict contribution wire object. Restore the original wire fields when returning a draft. Keep a contribution's original UTF-16 range and integrity state with the text representation it describes. Hash calculation and historical draft reconstruction details remain deferred. |
 | History and administration | The prototype has session timestamps and revisions. Change history, leases, user attribution, permissions, audit and deletion workflows are future features. User-originated audit events require a user actor. System attribution is deferred. Resource-bound events must identify their affected resource, and a processed deletion request requires a decision actor and timestamp under the future workflow. |
 
-### Open compatibility decision
+### Approved legacy specimen mapping at completion
 
-`specimen_findings.specimen_name` is required in the supplied design. The current clinical model accepts a specimen with no name when both legacy `specimen_type` and `anatomical_source` are supplied. Before implementing completion, decide how to populate the required historical display name for such specimens while preserving the original values and allowing existing drafts to round-trip. This dictionary retains the supplied nullability. The completion workflow must also enforce the approved minimum of one specimen findings record. Draft and preview validation remain separate from that workflow.
+`specimen_findings.specimen_name` is non-nullable. During future clinical version creation:
 
-Next step: define primary and foreign keys.
+1. Preserve an explicit valid specimen name when supplied.
+2. With no valid explicit name, require a valid legacy `specimen_type` and `anatomical_source` pair. Format the historical name as `<specimen_type> · <anatomical_source>`, following the [A4 specimen heading](../frontend/src/ReportPreview.tsx) and [legacy Diagnosis display](../pathodesk/diagnosis.py). Preserve the original type and source in their dedicated historical columns. Derive only the display label, without inferring clinical information or assigning a template association.
+3. If both routes fail, reject clinical completion. A completed version must still contain at least one specimen findings record.
+
+The mapping runs only when creating the clinical version. Incomplete working drafts remain saveable and preview keeps its own validation contract.

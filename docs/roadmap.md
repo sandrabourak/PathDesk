@@ -24,9 +24,10 @@ The phase and step labels below track database design within the project roadmap
 | 1 | Define what information needs to be stored | Completed |
 | 2 | Define entities and their relationships | Completed |
 | 3 | Design tables and columns | Completed |
-| 4 | Define primary and foreign keys | Next |
+| 4 | Define primary and foreign keys | Completed |
+| 5 | Define business identifiers and numbering | Next |
 
-The [approved conceptual ERD](database-erd.md) records entities, relationships and snapshot boundaries. The [logical data dictionary](database-data-dictionary.md) documents the proposed tables, columns and preliminary key candidates for Step 4. Database implementation requires separate approval.
+The [approved conceptual ERD](database-erd.md) records entities, relationships and snapshot boundaries. The [logical data dictionary](database-data-dictionary.md) documents the proposed tables and columns. The [logical key design](database-keys.md) defines primary and foreign keys and cross-record relationship rules. Database implementation requires separate approval.
 
 ## Architecture and tooling
 

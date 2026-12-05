@@ -54,7 +54,7 @@ This is the authoritative requirements reference. Stable identifiers refer to re
 
 The [conceptual ERD](database-erd.md) records the approved architecture for durable persistence.
 
-The [logical data dictionary](database-data-dictionary.md) documents proposed storage for canonical records, lossless working drafts, immutable completed snapshots and embedded template contributions. The approved ERD decisions govern the proposal. Formal keys, physical representations and implementation remain separate steps.
+The [logical data dictionary](database-data-dictionary.md) documents proposed storage for canonical records, lossless working drafts, immutable completed snapshots and embedded template contributions. The [logical key design](database-keys.md) defines record identity and referencing rules. The approved ERD decisions govern both documents. Physical representations and implementation remain separate steps.
 
 - **ERD-01 · Approved.** Each case has exactly one permanent report, and each report belongs to exactly one case. A report can cover multiple specimens and retain multiple completed clinical versions. Amendments reuse the permanent report identity.
 - **ERD-02 · Approved.** Each report has zero or one active working draft and at most one authorized editing session. Apply LOCK-01 to expiration, lost connections, abandoned sessions, audited forced release and stale submissions.
@@ -75,6 +75,7 @@ The [logical data dictionary](database-data-dictionary.md) documents proposed st
 - **LIFE-01 · Approved.** Create a clinical report version when a pathologist marks a report as done. Ordinary draft edits and saves stay within draft history. Preserve completed versions, preserve earlier versions on amendment, and retain intervening history when restoring earlier content.
 - **LIFE-02 · Approved.** Record who created, modified, completed or amended a report and the exact server-generated timestamp. History records the affected record and field, operation type and previous and new values where appropriate. Audit reading, export, creation, modification, signing, amendment and deletion. Design retention and deletion together.
 - **LIFE-03 · Deferred.** Define formal completion, authorization and release workflows, including verified signing, immutable issued versions and amendments with a documented reason and signature. Future authorization must evaluate unresolved specimen findings review. Maintain separate lifecycles for clinical report versions, draft change history, database schema versions, serialized draft format versions and template definition versions.
+- **LIFE-04 · Approved.** Every completed specimen findings record has a non-null specimen name. During clinical version creation, preserve an explicit valid name or derive the display label `<specimen_type> · <anatomical_source>` from a complete valid legacy pair. Preserve the original type and source in their historical columns. Derive only the label, without inferring clinical information or assigning a template association. Reject completion if neither naming route is valid. Incomplete working drafts remain saveable.
 
 ## 10. Concurrent editing
 
@@ -118,7 +119,7 @@ The [logical data dictionary](database-data-dictionary.md) documents proposed st
 ## 18. Unresolved architectural decisions
 
 - **OPEN-01.** Select database technology and exact schema, migrations, physical storage representations, uniqueness scopes and accession numbering policy. Design how to enforce approved relationships and ownership, and address temporal and locale needs and physical historical references.
-- **OPEN-02.** Decide patient matching, required identifiers and primary display policy, referring organization representation, legacy specimen metadata, draft compatibility and template version retention.
+- **OPEN-02.** Decide patient matching, required identifiers and primary display policy, referring organization representation, physical handling of legacy specimen metadata, draft compatibility and template version retention. LIFE-04 defines the legacy specimen display mapping at clinical completion.
 - **OPEN-03.** Define lease and demographic conflict behavior, scoped permissions and roles, formal completion, review, authorization and release, and amendment and restoration workflows. Define retention, deletion and hosting controls. ERD-03 sets the clinical completion snapshot boundary, with physical representation and issuance rules deferred.
 
 ### Documented project-owner revisions
@@ -126,3 +127,5 @@ The [logical data dictionary](database-data-dictionary.md) documents proposed st
 The independent laboratory supersedes the earlier single-hospital setting. Patient registration now precedes report creation. Dedicated demographic editing and backend-owned temporary storage supersede report-owned demographics and the single browser-only record workflow. Report-wide Diagnosis supersedes the specimen-specific Diagnosis fields while retaining specimen context for diagnostic contributions. Clinical version creation is tied to marking a report done; routine draft saves and formal signing remain separate. Earlier unrestricted readings of Administrator capabilities are superseded by scoped permissions and separate clinical authority. Use the [roadmap](roadmap.md) for phase sequencing and the [database design context](../DATABASE_DESIGN_CONTEXT.md) for the implementation inventory and verification evidence.
 
 The project owner approved the conceptual design in ERD-01 through ERD-05, resolving report cardinality and logical completion snapshot ownership in advance of schema design.
+
+The project owner approved the legacy specimen completion mapping in LIFE-04, resolving the Step 3 compatibility decision.
